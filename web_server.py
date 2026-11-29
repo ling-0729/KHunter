@@ -4880,8 +4880,15 @@ def ignore_trade():
         return jsonify({"success": False, "error": str(e)})
 
 
-def run_web_server(host='0.0.0.0', port=5000, debug=False):
-    """启动Web服务器"""
+#: ★【2026-11-29 用户要求 ✓】**发布端口统一为 5001** ✗→✓
+#:   缘由 ✓：`wsgi.py`（`PORT=5001` ✓）与 `start_prod.bat`（`set PORT=5001` ✓）
+#:     早已是 5001 ✗，而代码默认值仍是 5000 ✗ ⇒ "生产 5001 / 开发 5000" 两套口径 ✗✓
+#:   ⇒ 统一到本常量 ✓，`main.py --port` 的默认值也指向它 ✓（`start.bat` 走这里 ✓）。
+DEFAULT_PORT = 5001
+
+
+def run_web_server(host='0.0.0.0', port=DEFAULT_PORT, debug=False):
+    """启动Web服务器（默认端口见 `DEFAULT_PORT` = 5001 ✓）"""
     # 初始化日志系统
     from utils.log_config import LogConfig
     LogConfig.setup_logging()
@@ -5149,4 +5156,4 @@ def feishu_callback():
 
 
 if __name__ == '__main__':
-    run_web_server(debug=False, port=5000)
+    run_web_server(debug=False, port=DEFAULT_PORT)

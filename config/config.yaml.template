@@ -45,3 +45,14 @@ pipeline_schedule:
 update:
   lookback_days: 10
   skip_failed: true
+
+  # 个股 ADX 派生列（`stock_kline.adx`）日更重算 + **就绪保障**（REQ-2026-011 ✓）
+  #   · enabled            ：日更第 5.5 步是否重算最近 N 日
+  #   · ensure_on_update   ：日更第 14 步是否自动补齐历史缺口（true ⇒ 跑完更新即就绪）
+  #   · ensure_on_startup  ：启动时只读体检（不重算 / 不联网）
+  #   · full_check         ：体检区间（true = 全库；false = 最近 60 个交易日）
+  stock_adx:
+    enabled: true
+    ensure_on_update: true
+    ensure_on_startup: true
+    full_check: true

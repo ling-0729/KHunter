@@ -19,23 +19,32 @@ KHunter 是一套**开箱即用的A股量化交易系统**，集数据管理、�
 >   启动迁移**逐列判缺 + 幂等 + WAL 安全自动备份 + 审计表**；
 > - **首页新增「板块拥挤度」卡**（科创板 / 创业板 相对全A 超额 + 分位徽章），替换原「风控 VaR」卡；
 > - **实盘（PTrade）**：委托价改为"当前价 +0.3%"、卖出市价单、**±4% 双向护栏**、加仓免检、卖出成交确认后再买入；
-> - **飞书日报**新增「仓位上限（大盘档位）」整块（打印判定日、口径、上限与命中规则，缺数据如实回退）。
+> - **飞书日报**新增「仓位上限（大盘档位）」整块（打印判定日、口径、上限与命中规则，缺数据如实回退）；
+> - **发布端口统一 5001**：`main.py web` / `web_server.py` / `wsgi.py` / `start_prod.bat` 四处同一口径
+>   （原先代码默认 5000、生产 5001 ⇒ `start.bat` 与生产入口起在不同端口）。
 >
-> ### ⚠️ 升级 / 新装必做（顺序照做，否则相关闸门会**静默不生效**）
+> ### ✅ 升级 / 新装：**跑完数据更新即就绪**（2026-11-29 起内建，无需手工回填）
+> - **初始化**：K 线写完后自动补算 ADX ✓；收尾再统一复检**个股 ADX 历史段** / 指数 ADX **2020 起点** / 板块拥挤度 ✓
+> - **日更**：新增【第 14 步】「ADX 就绪保障」—— 体检发现**真缺口**即自动补齐（**历史段也补**，
+>   不是只看最近 5 日），收尾自动跑一遍自检 ✓；结果落盘 `data/running/adx_readiness.json` ✓
+> - **启动**：只读体检（**不重算 / 不联网**），有缺口只告警；跑一次数据更新即自动补齐 ✓
+> - **开关**（`config/config.yaml` → `update.stock_adx`）：
+>   `ensure_on_update`（日更自动补 ✓）/ `ensure_on_startup`（启动体检 ✓）/ `full_check`（全库体检 ✓）
+> - 以下命令**仅排障时使用**（日常无需执行）：
 > ```python
-> # ① 个股 ADX（stock_kline.adx 的"值"不会随建表产生）
+> # 排障① 手动全量回填个股 ADX（幂等；正常由初始化/日更自动完成）
 > from utils.global_db import get_global_db
 > from utils import stock_adx as SA
-> print(SA.backfill_all(get_global_db().connect()))      # 分钟级 / 幂等 / 可反复跑
+> print(SA.backfill_all(get_global_db().connect()))
 > ```
 > ```powershell
-> # ② 指数 ADX（主指数 + 科创50 + 创业板指）
+> # 排障② 手动回填指数 ADX（正常由初始化/日更自动完成）
 > python tools/backfill_index_adx.py --indexes 399006.SZ,000688.SH --start 20200101 --end 20261129
-> # ③ 自检（覆盖率 / 起点预热 / 接线 / yaml↔DB 一致性）
+> # 排障③ 自检（覆盖率 / 起点预热 / 接线 / yaml↔DB 一致性；日更已自动跑同一实现）
 > python tools/manual_check_adx.py
 > ```
-> 顺序：**重启**（自动建表/补列）→ 初始化页勾全 **7 项**（含「大盘指数 ADX」）→ ①②回填
-> → **拥挤度回填**（与 ADX 同批自动完成，或等日更【第 13 步】补齐）→ ③自检 → 才开回测。
+> 升级步骤：**重启**（自动建表/补列 + 启动只读体检）→ 初始化页勾全 **7 项**（含「大盘指数 ADX」）
+> → **跑一次数据更新**（或初始化）⇒ ADX / 拥挤度自动就绪 ✓ → 才开回测。
 >
 > ⚠️ 本仓库**只发布源码**：`test_*.py`（本地回归测试）**不入库**；
 > `config/config.yaml` **已纳入版本管理的是脱敏版** —— 本机含真实飞书凭据的版本**严禁提交**。
@@ -120,10 +129,20 @@ cd KHunter
 # 2. 安装依赖
 pip install -r requirements.txt
 
-# 3. 启动Web界面
+# 3. 启动Web界面（默认端口 5001）
 python main.py web
+#   如需临时换端口： python main.py web --port 5001
 ```
 第2，3步也可以直接在windows下双击根目录下start.bat文件自动处理
+
+**端口口径（2026-11-29 起统一为 5001）**：四个入口读同一默认值 `web_server.DEFAULT_PORT`，不存在"生产一套、开发一套"。
+
+| 入口 | 用途 | 端口 |
+|---|---|---|
+| `python main.py web` | 日常开发（`--port` 可覆盖） | **5001** |
+| `python web_server.py` | 直接起 Flask（`start.bat` 走这条） | **5001** |
+| `python wsgi.py` | 生产（waitress，`PORT` 环境变量可覆盖） | **5001** |
+| `start_prod.bat` | Windows 生产启动（`set PORT=` 可覆盖） | **5001** |
 
 
 ## 🌐 Web界面功能
@@ -295,6 +314,9 @@ python main.py web
 │   ├── trade_date_utils.py      # 交易日历（权威源 / K线兜底 / 完整性校验）
 │   ├── sector_crowding.py       # ★ 板块拥挤度（ret20 超额 + 前 500 日分位）
 │   ├── market_index_adx.py      # 大盘指数 ADX（多指数 / 区间补齐）
+│   ├── stock_adx.py             # 个股 ADX（回填 / 日更重算 / 缺口判据单一事实源）
+│   ├── adx_readiness.py         # ★ ADX/拥挤度就绪保障（初始化 / 日更第14步 / 启动体检）
+│   ├── adx_selfcheck.py         # ★ ADX 自检（日更与 CLI 共用同一实现，防两套口径）
 │   ├── td_sequential.py         # 九转（唯一实现）
 │   ├── schema_migrations.py     # 启动自愈迁移（幂等 / 备份 / 审计）
 │   ├── backtest_config_store.py # 回测配置读写（yaml 为源）

@@ -446,32 +446,29 @@ def recent_dates(conn: sqlite3.Connection, days: int = 5) -> List[str]:
     return sorted(str(r[0]) for r in cur.fetchall())
 
 
-def codes_with_missing(conn: sqlite3.Connection, days: int = 5,
-                       warmup: Optional[int] = None) -> List[str]:
-    """★ **有"真缺口"的股票清单** ✓（升序 ✓，**排除预热期本该 NULL 的行** ✗）
+def codes_with_missing_between(conn: sqlite3.Connection, start: str, end: str,
+                               warmup: Optional[int] = None) -> List[str]:
+    """★ **任意区间内**有"真缺口"的股票清单 ✓（升序 ✓，**排除预热期本该 NULL 的行** ✗）
 
-    【2026-09-28 用户质疑 ✓】"缺口 > 5% ⇒ **全量**重算"✗ —— 触发依据是**最近 `days` 日**
-      的真缺口 ✓（范围小 ✓），而处方却是**全市场 × 全历史** ✗ ⇒ **量级不匹配** ✗✓：
-        · 实测（2026-09-28 ✓）：最近 5 日缺口 ≈ **2108 / 5191 只** ✓
-          ⇒ 无脑全市场 ⇒ **多算 ~3083 只 × 全历史** ✗（纯浪费 ✓，且结果一样 ✓）；
-        · 更糟 ✗：`update_recent_days` **刚刚**才把"最近 N 日涉及的股票"全历史重算过一遍 ✓
-          ⇒ 自愈再来一遍**同一批** ✗ ⇒ **重复劳动** ✗（用户实测整轮被拖到 ~20 分钟+ ✓）。
-      ⇒ 本函数给出**真正需要重算的股票** ✓ ⇒ 自愈只处理它们 ✓
-        （**算法不变 ✓ ⇒ 结果逐位相同 ✓**，零口径风险 ✓✓）。
+    【2026-11-29 REQ-2026-011 ✓】由 `codes_with_missing()` 抽出的**区间版** ✓ ——
+      就绪保障（`utils/adx_readiness.py` ✓）必须能对**全历史区间**判缺口 ✗；
+      而原实现把窗口写死成"最近 `days` 日" ✗ ⇒ 历史段的大面积缺口**永远发现不了** ✗✓
+      （正是"升级/新装还要手工回填"的根因之一 ✓）。
 
-    ⚠️ 口径与 `missing_stats` 的"真缺口"**完全一致** ✗✓：预热期（该行全局序号 ≤ `warmup_bars()` ✓）
-      本就该 NULL ✓ ⇒ **不算缺口** ✗（否则次新股会被**每晚**重算 ✗ —— 项目已明确否决 ✗✓）。
+    Args:
+        start / end: 日期**闭区间** ✓（`YYYY-MM-DD` ✓，与 `stock_kline.date` 同格式 ✓）
+        warmup: 预热根数 ✓（缺省 `warmup_bars()` = 120 ✓）
+
+    Returns:
+        股票代码列表 ✓（升序 ✓；无真缺口 ⇒ 空列表 ✓）
+
+    ⚠️ 判据必须与 `missing_stats` **逐字同源** ✗✓（实测踩到 ✗）：
+      "该行是否预热"看的是它在**该股整段历史里的序号** ✓
+        = 窗口之前的根数 + 窗口内该行之前的根数 ✓
+      ⇒ 若只用"窗口之前的根数"，会把**次新股的窗口内前段**整体当预热 ✗
+        ⇒ **漏掉真缺口** ✗（触发说"有缺口"✓、自愈却说"无缺口股票"✗ ⇒ 永远修不好 ✗✓）。
     """
-    dates = recent_dates(conn, days)
-    if not dates:
-        return []
     warm = int(warmup if warmup is not None else warmup_bars())
-    start, end = dates[0], dates[-1]
-    # ⚠️ 判据必须与 `missing_stats` **逐字同源** ✗✓（实测踩到 ✗）：
-    #   "该行是否预热"看的是它在**该股整段历史里的序号** ✓
-    #     = 窗口之前的根数 + 窗口内该行之前的根数 ✓
-    #   ⇒ 若只用"窗口之前的根数"，会把**次新股的窗口内前段**整体当预热 ✗
-    #     ⇒ **漏掉真缺口** ✗（触发说"有缺口"✓、自愈却说"无缺口股票"✗ ⇒ 永远修不好 ✗✓）。
     cur = conn.execute(
         f'SELECT DISTINCT k.code FROM {TABLE} k '
         f'WHERE k.date BETWEEN ? AND ? AND k.{ADX_COLUMN} IS NULL '
@@ -482,6 +479,30 @@ def codes_with_missing(conn: sqlite3.Connection, days: int = 5,
         f'      >= ? '
         f'ORDER BY k.code', (start, end, start, start, end, warm))
     return [str(r[0]) for r in cur.fetchall()]
+
+
+def codes_with_missing(conn: sqlite3.Connection, days: int = 5,
+                       warmup: Optional[int] = None) -> List[str]:
+    """★ **最近 `days` 日**有"真缺口"的股票清单 ✓（区间版的**时间窗薄封装** ✓）
+
+    【2026-09-28 用户质疑 ✓】"缺口 > 5% ⇒ **全量**重算"✗ —— 触发依据是**最近 `days` 日**
+      的真缺口 ✓（范围小 ✓），而处方却是**全市场 × 全历史** ✗ ⇒ **量级不匹配** ✗✓：
+        · 实测（2026-09-28 ✓）：最近 5 日缺口 ≈ **2108 / 5191 只** ✓
+          ⇒ 无脑全市场 ⇒ **多算 ~3083 只 × 全历史** ✗（纯浪费 ✓，且结果一样 ✓）；
+        · 更糟 ✗：`update_recent_days` **刚刚**才把"最近 N 日涉及的股票"全历史重算过一遍 ✓
+          ⇒ 自愈再来一遍**同一批** ✗ ⇒ **重复劳动** ✗（用户实测整轮被拖到 ~20 分钟+ ✓）。
+      ⇒ 本函数给出**真正需要重算的股票** ✓ ⇒ 自愈只处理它们 ✓
+        （**算法不变 ✓ ⇒ 结果逐位相同 ✓**，零口径风险 ✓✓）。
+
+    ⚠️ **本函数只决定"补哪些股票"，不决定"补哪段历史"** ✗✓ ——
+      每只仍由 `backfill_all` / `update_codes` **从该股全历史递推** ✓（正确性要求 ✓）。
+    ⚠️ 保留薄封装而非直接改签名 ✓：§5.4 自愈（`run_selfheal` ✓）按"最近 N 日"触发 ✓，
+      口径**不能漂移** ✗ ⇒ 判据只留 `codes_with_missing_between` 一份 ✓。
+    """
+    dates = recent_dates(conn, days)
+    if not dates:
+        return []
+    return codes_with_missing_between(conn, dates[0], dates[-1], warmup)
 
 
 def check_null_ratio(conn: sqlite3.Connection, days: int = 5,

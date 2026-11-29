@@ -576,6 +576,16 @@ class DataCollectionService:
                 if init_type in ('custom', 'full'):
                     self._init_localized_domains(options or {})
 
+                # ★★【2026-11-29 REQ-2026-011 ✓】**初始化收尾：ADX / 拥挤度就绪保障** ✗→✓ ★★
+                #   用户口径 ✓（原话）："**希望更新即可以**" ✓ ——
+                #     初始化跑完就不该再要求手工回填 ✓（旧 README 那三步 ✗）。
+                #   ⚠️ 为什么放在**这里**（而非 `_init_localized_domains` 内部）✗✓：
+                #     后者只负责"四类本地数据 + 指数 ADX"✓；而**个股 ADX 的历史段**✗
+                #     与"指数起点落后 2020"✗ 都不归它管 ⇒ 需要一次**统一复检** ✓。
+                #   ⚠️ 失败**不阻断**初始化完成状态 ✗✓（`_ensure_adx_ready` 内部吞异常 ✓）。
+                if init_type in ('custom', 'full'):
+                    self._ensure_adx_ready('init')
+
                 # 完成
                 self.init_status['progress'] = 100
                 self.init_status['end_time'] = datetime.now().isoformat()
@@ -621,6 +631,55 @@ class DataCollectionService:
                 except ImportError:
                     pass
     
+    def _ensure_adx_ready(self, scope: str = 'update') -> Dict:
+        """ADX / 板块拥挤度 **就绪保障** ✓（REQ-2026-011 ✓，2026-11-29 ✓）
+
+        用户口径 ✓（原话）："**希望更新即可以**" ✓ —— 即初始化 / 数据更新跑完，
+        个股 ADX、指数 ADX、板块拥挤度**已经就绪** ✓，不再需要手工执行
+        `backfill_all` / `backfill_index_adx.py` / `manual_check_adx.py` ✓。
+
+        Args:
+            scope: `'init'`（初始化收尾 ✓）| `'update'`（日更【第14步】✓）
+
+        Returns:
+            `utils.adx_readiness.ensure_all()` 的结构化结果 ✓（失败时返回 `{'ok': False,…}` ✓）
+
+        ⚠️ **绝不抛** ✗✓：这是"收尾保障" ✓ —— 主流程数据已经写完 ✓，
+          不能因为补派生列失败就把整轮更新判失败 ✗（只记日志 ✓）。
+        ⚠️ 判据**全部**在 `utils/adx_readiness.py` ✓ —— 本处只做"调用 + 记日志" ✓
+          （在此另写一份判据会漂移 ✗，已有接线守卫用例锁 ✓）。
+        """
+        _log = self._add_init_log if scope == 'init' else self._add_update_log
+        try:
+            from utils.adx_readiness import ensure_all
+
+            _log(f'· ADX 就绪保障开始（scope={scope} ✓：个股 → 指数 → 拥挤度 → 自检 ✓）')
+            conn = self.db_manager.connect()
+            res = ensure_all(conn, scope=scope, progress=_log)
+
+            # 逐项如实记账 ✓（哪一项没就绪要能一眼看到 ✓，不汇总成一个"成功"✗）
+            _s = res.get('stock_adx') or {}
+            _i = res.get('index_adx') or {}
+            _c = res.get('crowding') or {}
+            _k = res.get('selfcheck') or {}
+            _log(f'  {"✓" if _s.get("ok") else "⚠"} 个股ADX：'
+                 f'{_s.get("note") or "-"}（{_s.get("elapsed", 0)}s ✓）')
+            _log(f'  {"✓" if _i.get("ok") else "⚠"} 指数ADX：'
+                 f'{_i.get("note") or "-"}（{_i.get("elapsed", 0)}s ✓）')
+            _log(f'  {"✓" if _c.get("ok") else "⚠"} 板块拥挤度：{_c.get("note") or "-"}')
+            if _k.get('items'):
+                _bad = [i['name'] for i in _k['items'] if not i.get('ok')]
+                _log(f'  {"✓" if _k.get("ok") else "⚠"} 自检：{len(_k["items"])} 项，'
+                     f'未过 {len(_bad)} 项' + (f'（{", ".join(_bad)}）' if _bad else ' ✓'))
+            _log(f'· ADX 就绪保障完成（整体 {"通过 ✓" if res.get("ok") else "仍有缺口 ⚠"}，'
+                 f'{res.get("elapsed", 0)}s ✓）')
+            return res
+        except Exception as e:                    # noqa: BLE001 —— **绝不**把异常抛给主流程 ✓
+            _log(f'⚠ ADX 就绪保障异常（不影响主流程 ✓）: {str(e)[:120]}')
+            logger.warning(f'ADX 就绪保障异常（scope={scope} ✓，已忽略 ✗→✓）: {e}',
+                           exc_info=True)
+            return {'ok': False, 'scope': scope, 'note': str(e)[:120]}
+
     def _init_localized_domains(self, options: Dict) -> Dict:
         """按**数据维度**初始化四类本地数据 ✓（2026-09-25 新增，幂等 ✓）
 
@@ -1111,6 +1170,9 @@ class DataCollectionService:
             ⚠️ 口径 = **单日** ✓（只写 `target_date` ✓）⇒ 一次更新若跨多天（停机/连假 ✓），
               **中间日不会被补** ✗（本步另有 `heal_missing_sector_crowding()` 缺口自愈 ✓）；
               ★ 第12步（大盘 ADX）**已于 2026-11-20 改为连续补齐** ✓ ⇒ 不再是"同一取舍" ✗✓。
+        14. **ADX / 拥挤度就绪保障** ✓（★ 2026-11-29 REQ-2026-011：个股历史缺口 ✓ +
+            指数 2020 起点 ✓ + 自检 ✓；**必须收尾** ✓，见该步行内注释 ✓）
+            —— 目的只有一个 ✓：用户**跑完更新即就绪** ✓，不再需要手工回填命令 ✗✓。
 
         ⚠️ **勾选项门控** ✗✓（`update_types` ✓）：`kline` ✓ / `fund_flow` ✓ / `local_data` ✓
           —— **未勾选 ⇒ 该步直接跳过** ✗（日志里也不会出现 ✗）
@@ -1806,6 +1868,20 @@ class DataCollectionService:
                 self._add_update_log(f"⚠ 板块拥挤度计算失败: {str(e)}")
                 logger.warning(f"板块拥挤度计算失败: {str(e)}")
 
+            # ★★【2026-11-29 REQ-2026-011 ✓】第 14 步：ADX / 拥挤度**就绪保障** ✗→✓ ★★
+            #   用户口径 ✓（原话）："**希望更新即可以**" ✓ ——
+            #     日更跑完，个股 ADX（含**历史段** ✓）、指数 ADX（含 **2020 起点** ✓）、
+            #     拥挤度都应已就绪 ✓ ⇒ 不再需要手工 `backfill_all` /
+            #     `backfill_index_adx.py` / `manual_check_adx.py` ✗✓。
+            #   ⚠️ 为什么排在**最后** ✗✓：本步要复检"指数 ADX 是否追到最新"✓
+            #     ⇒ 必须在第 12 步之后 ✓；拥挤度体检又依赖指数 ✓ ⇒ 再往后 ✓；
+            #     自检要读第 13 步结果 ✓ ⇒ 只能收尾 ✓。
+            #   ⚠️ 个股 ADX 虽**不依赖**前序步骤 ✓，仍放这里**统一登记** ✓ ——
+            #     否则日志会多出一个"ADX 步骤"✗（用户会以为重复算了一遍 ✗✓）。
+            #   ⚠️ 失败**不阻断** ✓：`_ensure_adx_ready` 内部吞异常 ✓
+            #     （主数据已写完 ✓，派生列补不齐只该告警 ✗）。
+            self._add_update_log("【第14步】ADX就绪保障（个股 → 指数 → 拥挤度 → 自检 ✓）...")
+            self._ensure_adx_ready('update')
 
             # 检查是否有数据被成功更新
             total_added = self.update_status['totalStats']['kline_added'] + self.update_status['totalStats']['fund_flow_added']
@@ -2152,9 +2228,9 @@ class DataCollectionService:
         logger.info(f"[更新] {_msg}")
 
     #: 更新流水线的步骤总数 ✓（用于"环节/总步数"展示 ✓）
-    #: ⚠️ **加了新步骤必须同步这里** ✗✓（本次【第13步】板块拥挤度 ✓）——
+    #: ⚠️ **加了新步骤必须同步这里** ✗✓（本次【第14步】ADX 就绪保障 ✓）——
     #:   否则"共 N 步"与实际不符 ✗，且 `test_update_progress_logs` 会当场红 ✓。
-    _TOTAL_STAGES = 13
+    _TOTAL_STAGES = 14
 
     def _mark_stage_skipped(self, reason: str = '') -> None:
         """★★【2026-09-29 用户要求 ✓】把**当前主环节**标记为"**本步跳过**" ✗→✓ ★★

@@ -353,5 +353,29 @@ def init_databases_if_needed(data_dir: str = 'data'):
     logger.info("开始数据库初始化（确保所有表已创建）...")
     initializer.init_all_databases()
     logger.info("数据库初始化完成")
+
+    # ★★【2026-11-29 REQ-2026-011 ✓】**启动只读体检**：ADX / 拥挤度是否就绪 ✗→✓ ★★
+    #   为什么放在**建表之后** ✗✓：体检要读 `stock_kline.adx` 与 `market_index_adx` ✓，
+    #     表/列都由上面刚补齐 ✓（启动迁移已跑 ✓）。
+    #   ⚠️ **只读** ✗✓：绝不重算、绝不联网 ✓ —— 启动是热路径 ✓，
+    #     重算会让 Web 起不来 ✗（补齐由"数据更新"的收尾步骤负责 ✓）。
+    #   ⚠️ 任何异常都**不得**阻断启动 ✗✓（体检是**可观测性** ✓，不是启动前置条件 ✗）。
+    try:
+        from utils.adx_readiness import startup_check
+        _chk = startup_check()
+        if _chk.get('skipped'):
+            logger.info(f"启动体检已跳过 ✓（{_chk.get('note')}）")
+        elif _chk.get('ok'):
+            logger.info(
+                f"启动体检通过 ✓：个股ADX={((_chk.get('stock_adx') or {}).get('note') or '-')}；"
+                f"指数ADX={((_chk.get('index_adx') or {}).get('note') or '-')}；"
+                f"拥挤度={((_chk.get('crowding') or {}).get('note') or '-')}"
+                f"（{_chk.get('elapsed', 0)}s ✓）")
+        else:
+            # 未通过 ⇒ 明细已在 `startup_check` 内打 warning ✓，此处只补"怎么办" ✓
+            logger.warning("启动体检未通过 ⚠ ⇒ **跑一次数据更新**即可自动补齐 ✓"
+                           "（旧版需手工 backfill，现已内建 ✗→✓）")
+    except Exception as e:                          # noqa: BLE001 —— 绝不阻断启动 ✓
+        logger.warning(f"启动体检异常 ✗（已忽略，不影响启动 ✓）: {e}")
     
     return initializer

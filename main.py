@@ -640,8 +640,8 @@ B1完美图形匹配:
     parser.add_argument(
         '--port',
         type=int,
-        default=5000,
-        help='Web服务器端口 (默认: 5000)'
+        default=5001,                              # ★【2026-11-29】发布端口统一 5001 ✓
+        help='Web服务器端口 (默认: 5001，与 web_server.DEFAULT_PORT 一致)'
     )
     
     parser.add_argument(

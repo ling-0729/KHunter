@@ -209,7 +209,7 @@ def cmd_plan(args):
                      ensure_ascii=False, indent=2))
     print()
     print("#### 提交命令（示例；服务需在跑）")
-    print("   curl -X POST http://127.0.0.1:5000/backtest/batch/submit \\")
+    print("   curl -X POST http://127.0.0.1:5001/backtest/batch/submit \\")
     print("        -H \"Content-Type: application/json\" -d @plan_payload.json")
     print()
     print("#### 跑完后校验")
