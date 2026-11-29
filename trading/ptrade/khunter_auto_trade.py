@@ -21,12 +21,20 @@ KHunter 自动交易策略 (PTrade 云端部署脚本)
   阶段二: 先提交全部卖出委托，轮询等待成交到账
   阶段三: 卖出资金到账后，再处理买入委托（卖出未成交，但是等待时间已过，仍然执行买入）
 
-买入过滤规则:
+买入过滤规则（★ 2026-10-08 用户口径 ✓：**实盘的涨跌幅限制在本端** ✓、**双向 ±4%** ✓）:
   - 688 科创板 → 不买入（暂无科创板交易权限）
-  - 开盘涨幅 > 3% → 不买入（追高风险）
-  - 开盘跌幅 > 3% → 不买入（强势下跌风险）
-  - 当前价高于信号价 > 3% → 不买入（追高风险，上行护栏）
-  - 买入/加仓委托价 = 信号文件中的价格（滑点由 KHunter 侧处理，PTrade 端不再叠加）
+  - 当前价 **高于信号价 > 4%** → 不买入（**追高护栏** ✓）
+  - 当前价 **低于信号价 > 4%** → 不买入（**杀跌护栏** ✓）
+  - ★ 买入/加仓委托价 = **当前价 × (1 + 买入滑点 0.3%)** ✓（2026-10-08 晚 用户口径 ✓）
+- ★★【2026-10-08 晚 用户口径 ✓】**加仓 ⇒ 不做涨跌幅检测** ✗→✓：
+  用户原话 ✓："**实盘的在ptrade侧处理，对于加仓信号，不做涨跌幅检测，直接委托当前价+滑点**" ✓
+  ⇒ 判据 = 信号 CSV 的 `trade_type=='add'` ✓（老文件无该列 ⇒ 按**首仓** ✓ 向后兼容 ✓）；
+    加仓**跳过**下方"双向 ±4%"护栏 ✓，委托价 = **当前价 × (1+滑点)** ✓（`_resolve_live_price` ✓）；
+  ⚠️ **首仓仍双向 ±4%** ✓（追高/杀跌护栏不放松 ✗✓）。
+    ⚠️ 以**当前价**为基准 ✓ ⇒ T+1 **高开**时委托价随市价同步抬高 ✓ ⇒ **不会挂着不成交** ✓；
+      取不到当前价（行情缺失 ✓）⇒ 退回**信号价**做基准 ✓（绝不编价 ✗）
+  - ★ 卖出 = **市价单** ✓（2026-10-08 晚 用户口径 ✓："**卖出仍然为市价单**" ✓）
+    ⚠️ 按当时对手价/最新价撮合 ⇒ 语义即"按当前价" ✓；**不套信号价** ✗、**不套滑点** ✗
   - 资金三档处理:
     ① 可用资金 < 2000元 → 直接跳过（不足最小买入金额）
     ② 2000元 ≤ 可用资金 < 需要金额 → 按可用资金降级买入（100股取整）
@@ -54,13 +62,38 @@ SIGNAL_FILE_STOCK = "KHunter_signals_{}.csv"       # 股票信号文件（沿用
 # 定时触发时间
 MORNING_EXEC_TIME = '9:31'    # 开盘信号处理时间（9:31，等行情落地后再执行）
 
-# 买入价格阈值（当前价偏离信号价 ±3% 以内才下单，信号价=昨收）
-MAX_PRICE_UP_DEVIATION = 0.03    # 当前价高于信号价3%不买入（追高风险）
-# 下行护栏已取消（需求：取消买入时低于-3%的限制），不再因下跌跳过
-# 说明：PTrade 端不再处理滑点。
-# 滑点已由 KHunter 侧（信号生成端）按买入执行方式计入信号价，
-# 委托价直接取信号文件中的价格，本端不再叠加，避免双重滑点。
-# （原 BUY_SLIPPAGE 常量已移除）
+# ★★【2026-10-08 用户口径 ✓】**实盘的"涨跌幅限制"在 PTrade 侧做「双向 ±4%」** ✗→✓ ★★
+#   用户原话 ✓①："**买入涨跌幅限制改为4%**" ✓
+#   用户原话 ✓②："**实盘的处理在ptrade侧**" ✓
+#   用户原话 ✓③："**涨跌幅改为双向控制，正负4**" ✓
+#   ⇒ 口径 ✓（**双向** ✓）：
+#     · 当前价 **高于** 信号价 `MAX_PRICE_UP_DEVIATION`（**+4%**）⇒ **跳过不买** ✗（防追高 ✓）；
+#     · 当前价 **低于** 信号价 `MAX_PRICE_DOWN_DEVIATION`（**-4%**）⇒ **跳过不买** ✗（防杀跌 ✓）；
+#     · ⚠️ 比的是"**当前价 vs 信号价**"（≠"当日开盘涨跌幅" ✗）✓ —— 这是**实盘成交前**的
+#       最后一道护栏 ✓，与 KHunter 侧规则2（开盘涨跌幅 ±4% ✓ 双向）**同口径、不冲突** ✓；
+#     · ⚠️ 沿革 ✓：下行护栏**曾取消** ✗ ⇒ **2026-10-08 按用户口径恢复** ✓。
+MAX_PRICE_UP_DEVIATION = 0.04      # 当前价高于信号价 **4%** 以上 ⇒ 不买入（追高护栏 ✓）
+MAX_PRICE_DOWN_DEVIATION = 0.04    # 当前价低于信号价 **4%** 以上 ⇒ 不买入（杀跌护栏 ✓）
+
+# ★★【2026-10-08 晚 用户口径 ✓（定稿 ✓）】**买入以「当前价」为基准；卖出仍为市价单** ✗→✓ ★★
+#   用户原话 ✓①："**改为：卖出 = 当前价 *(1 - 滑点) ，买入 = 当前价 *(1 + 滑点)**" ✓
+#   用户原话 ✓②（**最终定稿** ✓）："**卖出仍然为市价单**" ✓
+#   ⇒ **现行口径** ✓（以此为准 ✓）：
+#     · **买入/加仓** = **当前价 × (1 + BUY_SLIPPAGE)** ✓（不利方向 = 更贵 ✓ ⇒ 易成交 ✓）；
+#     · **卖出**     = **市价单** ✓（`order(symbol, -volume)` ✓；**不套信号价** ✗、
+#       **不套滑点** ✗ ⇒ **亦不设** `SELL_SLIPPAGE` ✗✓）。
+#   ⚠️ 沿革 ✓（此口径在本项目改过**三轮** ✓，如实留档 ✗→✓；**下列 ①②③ 均非现行** ✓）：
+#     ① 10-07："信号价 × (1 + 买入滑点)" ✗ ⇒ T+1 **高开** ⇒ 委托价 < 市价 ⇒ **挂单不成交** ✗；
+#     ② 10-08 昼："max(信号价, 当前价) × (1 + 买入滑点)" ✓（缓解高开 ✓；但低开仍以信号价为基准 ✗）；
+#     ③ **10-08 晚（本版 ✓）：买入一律以「当前价」为基准** ✓ ⇒ 高开/低开都与**市价同步** ✓ 最贴近实盘 ✓；
+#     卖出 ✓：**始终为市价单** ✓ —— ⚠️ 中途曾有"限价 = 当前价 × (1 − 滑点)"的**短暂版本** ✗
+#       （即 ③ 曾一度如此 ✓）⇒ 用户当日晚明确："**卖出仍然为市价单**" ✓ ⇒ 已**回退** ✓，
+#       且**不留**卖出滑点常量/函数 ✗✓。
+#   ⚠️ KHunter 侧（信号生成端）**不再**为该委托价叠加滑点口径 ✗✓
+#     （`buy_execution.slippage` 保持原值 ✓ ⇒ **不在两处重复计** ✗✓）。
+BUY_SLIPPAGE = 0.003             # 买入滑点 0.3%（委托价 = 当前价 × 1.003 ✓）
+# ⚠️ **不设 `SELL_SLIPPAGE`** ✗✓（用户口径 ✓："**卖出仍然为市价单**" ✓ ⇒ 卖出无委托价可言 ✓；
+#   留着常量会变成"**配了没人读**"✗ ⇒ 按本项目口径**直接不设** ✓，并由测试守卫锁死 ✗✓）。
 
 # 最小买入金额（元）：不足此金额直接跳过，避免碎股
 MIN_BUY_AMOUNT = 2000
@@ -87,6 +120,107 @@ def _join_path(*parts):
     if is_absolute:
         result = "/" + result
     return result
+
+
+def _apply_buy_slippage(price, price_precision, slippage=BUY_SLIPPAGE):
+    """★ 买入委托价 = 基准价 × (1 + 滑点) ✓（2026-10-07 用户口径：**滑点在 PTrade 处理** ✓）
+
+    - 买入取**不利方向**（更贵 ✓）⇒ 提高成交概率 ✓；
+    - 按 A 股最小变动单位取整 ✓（股票 2 位 ✓ / ETF 3 位 ✓，由调用方传 `price_precision` ✓）；
+    - ⚠️ 非法价（缺失 / 0 / 非数值 ✓）⇒ **原样返回** ✓（绝不编价 ✗，也不因滑点抛异常中断下单 ✓）。
+
+    Args:
+        price: 基准价（信号文件里的 order_price ✓ 或回退用的当前价 ✓）
+        price_precision: 小数位（股票 2 ✓ / ETF 3 ✓）
+        slippage: 滑点（默认 `BUY_SLIPPAGE` = 0.3% ✓）
+
+    Returns:
+        上浮后的委托价 ✓
+    """
+    try:
+        p = float(price)
+        if p <= 0:
+            return round(p, price_precision)
+        return round(p * (1.0 + float(slippage)), price_precision)
+    except (TypeError, ValueError):
+        return price
+
+
+def _resolve_live_price(current_price, fallback_price):
+    """★ 委托价的**基准价** = **当前价** ✓（取不到 ⇒ 退回 `fallback_price` ✓）
+
+    ★ 2026-10-08 晚 用户口径 ✓（定稿 ✓）：
+      **买入/加仓 = 当前价 × (1 + BUY_SLIPPAGE)** ✓；
+      **卖出 = 市价单** ✓（不套滑点 ✗、不用信号价 ✗ ⇒ **本函数只服务买入侧** ✓）。
+
+    ⚠️ 为什么以**当前价**为基准 ✓：信号价是 **T 日**口径 ✓ ⇒ T+1 若**高开**，
+      以信号价为基准的委托价会**低于市价** ⇒ 限价单**挂着不成交** ✗（用户实测痛点 ✓）；
+      改用**当前价** ⇒ 委托价与市价**同步** ✓ ⇒ 高开/低开都能成交 ✓。
+
+    ⚠️ 边界 ✓（**绝不编价** ✗）：
+      · 当前价缺失 / ≤0（未取到行情 ✓）⇒ **退回 `fallback_price`** ✓（买入侧传信号价 ✓）；
+      · 当前价**非数值**（异常 ✓）⇒ **同样退回 `fallback_price`** ✓ —— ⚠️ **绝不**把 `None`
+        之类原样传下去 ✗（否则下方滑点函数也原样返回 ⇒ **委托价为 `None`** ✗✗ 会害下单失败 ✗）。
+
+    Args:
+        current_price: 下单时当前价 ✓（`get_position(symbol).last_sale_price` ✓）
+        fallback_price: 当前价不可用时的回退价 ✓（买入 = 信号价 ✓）
+    Returns:
+        基准价 ✓
+    """
+    try:
+        c = float(current_price)
+        if c > 0:
+            return current_price           # ★ 口径 = 当前价 ✓（原样返回，避免多余精度改写 ✓）
+    except (TypeError, ValueError):
+        return fallback_price              # ⚠️ 非数值 ⇒ 退回 ✓（绝不把 None 传下去 ✗）
+    return fallback_price
+
+
+def _is_add_order(trade_type) -> bool:
+    """★ 本单是否**加仓** ✓（信号 CSV 的 `trade_type` 列 == `'add'` ✓）
+
+    ★★【2026-10-08 用户口径 ✓】**实盘加仓 = 不检测涨跌幅** ✗→✓ ★★
+      用户原话 ✓："**实盘的在ptrade侧处理，对于加仓信号，不做涨跌幅检测，
+      直接委托当前价+滑点**" ✓
+    ⚠️ 缺列 / 空 / 非 `'add'` ⇒ 一律按**首仓** ✓（**向后兼容** ✗✓：老信号文件没有该列 ✓
+      ⇒ 行为与本版之前**逐字一致** ✓）。
+    """
+    return str(trade_type or '').strip().lower() == 'add'
+
+
+def _check_buy_price_deviation(price, current_price, trade_type=''):
+    """★ 买入「当前价 vs 信号价」**双向 ±4% 护栏** ✓（**加仓 ⇒ 直接放行** ✗✓）
+
+    Returns:
+        `(skip, reason)` ✓ —— `skip=True` ⇒ 应**跳过该笔买入** ✓；`reason` 供日志 ✓。
+
+    ⚠️ 为何**加仓必须放行** ✗✓：加仓 = 对**已有持仓加码** ✓ ⇒ 追高护栏会误杀
+      "趋势里正当的加仓"✗（尤其 T+1 高开时 ✓，而这正是加仓最常见的形态 ✓）；
+      用户 2026-10-08 明确 ✓："**对于加仓信号，不做涨跌幅检测，直接委托当前价+滑点**" ✓
+      ⇒ 加仓委托价直接由 `_resolve_live_price` + `_apply_buy_slippage` 给出 ✓
+      （= **当前价 × (1 + 滑点)** ✓），与信号价无关 ✓。
+    ⚠️ 非法价（缺失/0/非数值 ✓）⇒ **不拦** ✓（交给下游"取不到当前价⇒退回信号价" ✓，不编价 ✗）。
+    """
+    if _is_add_order(trade_type):
+        return False, ''
+    try:
+        p = float(price)
+        c = float(current_price)
+    except (TypeError, ValueError):
+        return False, ''
+    if p <= 0 or c <= 0:
+        return False, ''
+    price_deviation = (c - p) / p
+    # ⚠️ 变量名与比较式**保持原字面** ✗✓ —— `test_ptrade_buy_slippage.py`
+    #   的源码守卫盯的就是这两行 ✓（"双向 ±4% + 浮点容差"✓）；重命名会**无故红灯** ✗。
+    if price_deviation > MAX_PRICE_UP_DEVIATION + 1e-9:
+        return True, (f"当前价 {c:.2f} 高于信号价 {p:.2f} ({price_deviation:.1%}) "
+                      f"> {MAX_PRICE_UP_DEVIATION:.0%}")
+    if price_deviation < -MAX_PRICE_DOWN_DEVIATION - 1e-9:
+        return True, (f"当前价 {c:.2f} 低于信号价 {p:.2f} ({price_deviation:.1%}) "
+                      f"< -{MAX_PRICE_DOWN_DEVIATION:.0%}")
+    return False, ''
 
 
 def _file_exists(filepath):
@@ -138,13 +272,15 @@ def morning_event(context):
     功能: 读取 KHunter 信号文件，获取当前价，
           检查价格阈值后提交委托（按【信号文件中的价格】下单）
 
-    委托价口径（需求变更）:
-      买入/加仓信号一律以信号文件中的价格（order_price）为委托价，
-      不再按开盘/当前价上浮滑点，避免与信号生成端的滑点重复叠加。
+    委托价口径（2026-10-07 需求变更 ✓）:
+      **滑点在本端（PTrade 交易环节）处理** ✗→✓：
+      委托价 = 基准价 × (1 + `BUY_SLIPPAGE`) ✓（基准价 = 信号文件里的 order_price ✓，
+      缺失/为 0 ⇒ 回退当前价 ✓；买入取不利方向＝更贵 ⇒ 提高成交概率 ✓）。
+      ⚠️ 卖出侧不叠加 ✗（用户口径只要求买入 ✓）。
 
     参照 ptradesample 的 daily_event 模式:
       - 使用 get_position(sec).last_sale_price 获取当前价（仅用于偏离检查与异常兜底）
-      - 使用 order(sec, vol, limit_price=信号价) 按信号价下单
+      - 使用 order(sec, vol, limit_price=委托价) 按**上浮后委托价**下单
     """
     today_str = context.current_dt.strftime('%Y%m%d')
     log.info(f"[KHunter] 开盘处理开始, 日期={today_str}")
@@ -191,6 +327,30 @@ def _infer_exchange_suffix(code):
     if len(code) >= 2:
         return _EXCHANGE_PREFIX_SUFFIX.get(code[:2], "")
     return ""
+
+
+def _normalize_side(raw):
+    """★【2026-10-08 加固 ✓】**信号方向规范化**：只认 `'buy'` / `'sell'` ✓（大小写/空白容错 ✓）
+
+    ⚠️ 为什么要单独抽出来 ✗✓（**本次加固的根因** ✓，用户实盘排查取证 ✓）：
+      分类循环原先写的是 `if side == 'sell': … elif side == 'buy': …` ✗ ——
+      若 CSV 的 `side` 是**空串 / 未知值 / 大写** ✗ ⇒ **两个分支都不进** ✗
+      ⇒ 该信号被**静默丢弃、且不计入任何跳过计数** ✗✓
+      （日志表现为"信号凭空少几条"✗，极难排查 ✗）。
+
+    ⚠️ 口径 ✓（**刻意保守** ✗✓，绝不"在加固的名义下改交易语义"✗）：
+      · 只做 **`strip().lower()`** ✓（把 `'SELL'` / `' sell '` 认出来 ✓）；
+      · **不**把 `'take_profit'` / `'strategy_sell'` 之类**别名**当卖出 ✗✓ ——
+        导出端（`strategy_runner.py::_ptrade_csv_side` ✓）已把它们映射成 `'sell'` ✓；
+        此处若再"猜"一次 ✗ ⇒ 等于**悄悄放开新的成交路径** ✗ ⇒ 交给**显式告警** ✓。
+
+    Args:
+        raw: CSV 里的 `side` 原值（可能是 `'sell'` / `'SELL'` / `''` / `nan` ✓）
+    Returns:
+        str: `'buy'` / `'sell'` / **`''`（未识别 ⇒ 调用方**必须**告警 + 计数 ✗✓）**
+    """
+    s = str(raw if raw is not None else '').strip().lower()
+    return s if s in ('buy', 'sell') else ''
 
 
 def _normalize_symbol(symbol):
@@ -475,11 +635,14 @@ def process_khunter_signals(context, today_str):
       阶段二: 先提交全部卖出委托，等待成交到账
       阶段三: 卖出资金到账后，再处理买入委托
 
-    买入规则:
-      1. 获取当前价
-      2. 当前价偏离信号价 ±3% 不买入
-      3. 买入前检查可用资金是否充足（此时已包含卖出回款）
-      4. 买入时按当前价下单
+    买入规则（★ 2026-10-08 同步实现 ✓）:
+      1. 获取当前价（`last_sale_price` ✓，仅用于**护栏判定**与异常兜底 ✓）
+      2. 当前价**偏离信号价超过 ±4%** ⇒ 不买入（**双向** ✓：> +4% 追高 ✗ / < -4% 杀跌 ✗）
+   ★【2026-10-08 晚 用户口径 ✓】**加仓免检** ✗✓（`trade_type=='add'` ⇒ 直接跳过本项 ✓，
+     按"当前价 + 滑点"委托 ✓；首仓仍双边把关 ✓）。
+      3. 买入前检查可用资金是否充足（此时已包含卖出回款 ✓）
+      4. 下单：`order(..., limit_price=)` —— 委托价 = **信号价 × 1.003** ✓
+         （⚠️ **不是**"按当前价下单" ✗ —— 旧注释与实现不符 ✗，2026-10-07 修正 ✓）
 
     Args:
         context: PTrade 上下文
@@ -548,6 +711,8 @@ def process_khunter_signals(context, today_str):
     buy_signals = []    # (idx, signal_id, symbol, volume, price, source_type) - 买入信号
     parse_skip_count = 0
     star_market_skip_count = 0  # 科创板跳过计数
+    # ★【2026-10-08 加固 ✓】**方向未识别**跳过计数 ✗→✓（原先这种行**静默丢弃、不计数** ✗）
+    unknown_side_skip_count = 0
     # 按来源分类统计
     sell_source_count = {'etf': 0, 'stock': 0}
     buy_source_count = {'etf': 0, 'stock': 0}
@@ -557,10 +722,15 @@ def process_khunter_signals(context, today_str):
             signal_id = row.get('signal_id', f'unknown_{idx}')
             # 转换 KHunter 格式 → PTrade 格式: .SH → .SS
             symbol = _normalize_symbol(row['symbol'])
-            side = row['side']
+            # ★【2026-10-08 加固 ✓】方向**只认 buy/sell** ✗→✓（`''` ⇒ 下方 else 分支告警 ✓）
+            raw_side = row['side']                 # 原值留档 ✓（告警里要打出来 ✓）
+            side = _normalize_side(raw_side)
             volume = int(row['order_volume'])
             price = float(row['order_price'])
             src = row.get('_source_type', 'etf')  # 信号来源: etf/stock
+            # ★【2026-10-08 用户口径 ✓】`trade_type` ✓：`'add'` = **加仓** ✓
+            #   （老信号文件无此列 ⇒ `''` ⇒ 按**首仓** ✓ 向后兼容 ✓）
+            ttype = str(row.get('trade_type', '') or '').strip().lower()
         except (KeyError, ValueError, TypeError) as e:
             log.error(f"[KHunter] 信号行#{idx} 数据解析失败: {e}，跳过该信号")
             parse_skip_count += 1
@@ -586,12 +756,24 @@ def process_khunter_signals(context, today_str):
                 log.info(f"[KHunter] {symbol} 科创板暂无交易权限，跳过买入信号")
                 star_market_skip_count += 1
                 continue
-            buy_signals.append((idx, signal_id, symbol, volume, price, src))
+            buy_signals.append((idx, signal_id, symbol, volume, price, src, ttype))
             buy_source_count[src] = buy_source_count.get(src, 0) + 1
+        else:
+            # ★★【2026-10-08 加固 ✓】**未识别方向 ⇒ 显式告警 + 计数** ✗→✓ ★★
+            #   ⚠️ 原先**没有这一支** ✗ ⇒ `side` 为空/未知的行**既不卖也不买、还不计数** ✗
+            #     ⇒ 排查时表现为"信号凭空少几条"✗（用户实盘排查取证 ✓ = 本次加固根因 ✓）。
+            #   ⚠️ 绝不"猜"方向 ✗✓（别名 ⇒ 也走到这里 ⇒ **显式报警** ✓，见 `_normalize_side` ✓）。
+            log.warning(f"[KHunter] {symbol} 信号**方向未识别** ✗（side={raw_side!r}，"
+                        f"signal_id={signal_id}）⇒ **跳过该信号** ✓"
+                        f"（请检查上游导出：side 只能为 buy/sell ✓）")
+            unknown_side_skip_count += 1
+            continue
 
     log.info(f"[KHunter] 信号分类: 卖出{len(sell_signals)}条(ETF {sell_source_count['etf']}/股票 {sell_source_count['stock']}), "
              f"买入{len(buy_signals)}条(ETF {buy_source_count['etf']}/股票 {buy_source_count['stock']}), "
-             f"解析跳过{parse_skip_count}条, 科创板跳过{star_market_skip_count}条")
+             f"解析跳过{parse_skip_count}条, 科创板跳过{star_market_skip_count}条"
+             + (f", **方向未识别跳过{unknown_side_skip_count}条** ✗"
+                if unknown_side_skip_count else ""))
 
     # ========== 阶段二：先提交全部卖出委托 ==========
     sell_count = 0
@@ -607,7 +789,14 @@ def process_khunter_signals(context, today_str):
             sell_skip_count += 1
             continue
 
-        # 市价卖出（负数量表示卖出）
+        # ★★【2026-10-08 晚 用户口径 ✓（定稿 ✓）】**卖出 = 市价单** ✗→✓ ★★
+        #   用户原话 ✓："**卖出仍然为市价单**" ✓
+        #   ⇒ 本端用**市价单** ✓（`order(symbol, -volume)` ✓，负数量 = 卖 ✓）：
+        #     · **不套信号价** ✗✓（卖出信号里的 `order_price=0` ✓ 从不参与定价 ✓）；
+        #     · **不套滑点** ✗✓（滑点只作用于买入 ✓）；
+        #     · 市价单在 PTrade 侧按**当时对手价/最新价**撮合 ⇒ 语义即"按当前价" ✓。
+        #   ⚠️ 沿革 ✓：中间曾有"限价 = 当前价 × (1 − 滑点)"的**短暂版本** ✗ ⇒ 用户当日晚
+        #     **明确回退** ✓ ⇒ 保持市价 ✓；且**不留** `SELL_SLIPPAGE` ✗（否则"配了没人读"✗）。
         order_id = order(symbol, -volume)
         g.executed_signals[signal_id] = {
             'order_id': order_id,
@@ -662,39 +851,59 @@ def process_khunter_signals(context, today_str):
     tracked_cash = context.portfolio.cash  # 可用资金快照（跟随买入递减）
     reserved_cash = 0.0  # 已占用的资金（仅用于日志累计）
 
-    for idx, signal_id, symbol, volume, price, src in buy_signals:
+    for idx, signal_id, symbol, volume, price, src, ttype in buy_signals:
         # 规则1: 获取当前价（参照 ptradesample 使用 get_position(symbol).last_sale_price）
+        # ★★【2026-10-09 用户纠错 ✓】**必须记下"当前价到底取到没"** ✗→✓ ★★
+        #   用户原话 ✓："**日志不对，现在是直接取当前价**" ✓
+        #   ⇒ 记 `_live_ok` ✓，供下方日志**如实**标注基准来源 ✓（旧日志写死 `max(信号价,当前价)` ✗）
         try:
             current_pos = get_position(symbol)
-            current_price = current_pos.last_sale_price if current_pos and current_pos.last_sale_price > 0 else price
+            _live = current_pos.last_sale_price if current_pos else None
+            _live_ok = bool(_live and float(_live) > 0)      # ★ 真取到行情 ✓（否则回落信号价 ✓）
+            current_price = float(_live) if _live_ok else price
         except Exception as e:
             log.warning(f"[KHunter] {symbol} 获取当前价失败: {e}，使用信号价 {price:.2f}")
+            _live_ok = False
             current_price = price
 
-        # 规则2: 当前价偏离信号价（昨收）阈值检查，仅保留上行护栏（+3% 追高风险跳过）
-        # 下行护栏已取消（需求：取消买入时低于-3%的限制）
-        if price > 0 and current_price > 0:
-            price_deviation = (current_price - price) / price
-            # 当前价过高（追高风险）
-            if price_deviation > MAX_PRICE_UP_DEVIATION:
-                log.info(f"[KHunter] {symbol} 当前价 {current_price:.2f} "
-                         f"高于信号价 {price:.2f} ({price_deviation:.1%}) "
-                         f"> {MAX_PRICE_UP_DEVIATION:.0%}，跳过买入")
-                buy_skip_count += 1
-                continue
+        # 规则2: 当前价 vs 信号价的**双向 ±4% 护栏** ✓（2026-10-08 用户口径 ✓）
+        #   ★★【2026-10-08 晚 用户口径 ✓】**加仓 ⇒ 不检测涨跌幅、直接委托"当前价+滑点"** ✗→✓ ★★
+        #     用户原话 ✓："**实盘的在ptrade侧处理，对于加仓信号，不做涨跌幅检测，
+        #       直接委托当前价+滑点**" ✓
+        #     · 判据 = 信号 CSV 的 `trade_type == 'add'` ✓（老文件无该列 ⇒ 按首仓 ✓ 向后兼容 ✓）；
+        #     · 加仓的委托价由下方 `_resolve_live_price` + `_apply_buy_slippage` 给出 ✓
+        #       （= **当前价 × (1 + BUY_SLIPPAGE)** ✓），与信号价无关 ✓；
+        #     · ⚠️ 首仓**维持**双向 ±4% 护栏 ✓（防追高/杀跌 ✓，口径与 KHunter 侧规则2 同 ✓）。
+        #   实现下沉到**纯函数** `_check_buy_price_deviation` ✓（可单测 ✓，不在主流程里手写 ✗）。
+        _dev_skip, _dev_why = _check_buy_price_deviation(price, current_price, ttype)
+        if _dev_skip:
+            log.info(f"[KHunter] {symbol} {_dev_why}，跳过买入")
+            buy_skip_count += 1
+            continue
+        if _is_add_order(ttype):
+            log.info(f"[KHunter] {symbol} **加仓** ⇒ **不做涨跌幅检测** ✓"
+                     f"（当前价={current_price:.2f} ✓ 将按 当前价×(1+{BUY_SLIPPAGE:.1%}) 委托 ✓；"
+                     f"信号价={price:.2f} 仅参考 ✓）")
 
         # 规则3: 检查可用资金（使用自追踪快照，兼容回测/实盘双模式）
         # 资金预占用按上浮委托价计算，避免实盘成交价略高于当前价导致资金不足
         # ETF保留3位小数(0.001)，股票保留2位小数(0.01)，与A股价格最小变动单位一致
         price_precision = 3 if src == 'etf' else 2
-        # 委托价以【信号文件中的价格】为准，不再按当前价上浮滑点。
-        # 信号价由 ETFHunter 按买入执行方式生成（收盘价 或 五日线×滑点），
-        # PTrade 端若再叠加 BUY_SLIPPAGE 会造成双重滑点。
-        if price and price > 0:
-            limit_price = round(price, price_precision)
-        else:
-            # 信号价异常（缺失/为0）时回退当前价（同样不叠加滑点）
-            limit_price = round(current_price, price_precision)
+        # ★★【2026-10-08 晚 用户口径 ✓（定稿 ✓）】**买入 = 当前价 × (1 + 滑点)** ✗→✓ ★★
+        #   用户原话 ✓："**改为：卖出 = 当前价 *(1 - 滑点) ，买入 = 当前价 *(1 + 滑点)**" ✓
+        #   ⚠️ 沿革 ✓（三轮 ✓）：① 信号价 × 1.003 ✗ ⇒ T+1 **高开** ⇒ 委托价 < 市价 ⇒
+        #     **挂单不成交** ✗（用户实测痛点 ✓）；② max(信号价, 当前价) × 1.003 ✓（缓解 ✓）；
+        #     ③ **本版：一律以当前价为基准** ✓ ⇒ 高开/低开都与市价**同步** ✓ 最贴近实盘 ✓；
+        #   ⚠️ 与上方「双向 ±4%」护栏的关系 ✓：护栏仍**在前** ✗✓（偏离超 ±4% 先被跳过 ✗）
+        #     ⇒ 本处只负责**把当前价转成委托价** ✓（基准就是刚通过护栏的那个当前价 ✓）；
+        #   ⚠️ 当前价缺失 / ≤0（未取到行情 ✓）⇒ 基准**退回信号价** ✓（不编价 ✗）；
+        #   ⚠️ 资金预占用（下方 required_amount ✓）自动跟随该委托价 ✓ ⇒ 不会因上浮而超支 ✓。
+        base_price = _resolve_live_price(current_price, price)
+        limit_price = _apply_buy_slippage(base_price, price_precision)
+        # ★★【2026-10-09 用户纠错 ✓】**基准来源如实自证** ✗→✓（**动态** ✓，绝不写死 ✗）★★
+        #   · 取到行情 ⇒ `基准=当前价` ✓（**现行口径** ✓：**一律当前价** ✓，**不是** max ✗）；
+        #   · 取不到行情 ⇒ `基准=信号价(回落✗)` ✓（**明示异常** ✓，绝不假装是当前价 ✗）。
+        _base_src = '当前价' if _live_ok else '信号价(回落✗)'
         available_cash = tracked_cash
         required_amount = volume * limit_price * 1.001  # 以委托价计算，预留手续费
         if available_cash < required_amount:
@@ -728,9 +937,11 @@ def process_khunter_signals(context, today_str):
             'symbol': symbol,
             'side': 'buy',
             'volume': volume,
-            'price': limit_price,          # 记录实际委托价（= 信号文件中的价格）
-            'signal_price': price,         # 保留原始信号价供参考
-            'price_type': 'signal',        # 标记为按信号价下单
+            'price': limit_price,          # ★ 实际委托价（= **基准 × (1 + 滑点 0.3%)** ✓）
+            'base_price': base_price,      # ★ 委托价基准（**当前价** ✓；取不到行情 ⇒ **信号价 回落** ✓；供对账 ✓）
+            'signal_price': price,         # 原始信号价（**未含滑点** ✓，供参考 ✓）
+            'current_price': current_price,  # ★ 下单时当前价 ✓（供对账/复盘 ✓）
+            'price_type': 'signal',        # ⚠️ 值不变 ✗✓（PTrade 反馈按此值解析 ✓，改键值会破坏回填 ✗）
             'signal_id': signal_id,
             'source_type': src,
             'submit_time': context.current_dt.strftime('%H:%M:%S')
@@ -746,8 +957,15 @@ def process_khunter_signals(context, today_str):
             deviation_str = f"偏离={(current_price/price-1)*100:+.2f}% "
         log.info(f"[KHunter] 买入委托[{src}]: {symbol} {volume}股 "
                  f"信号价={price:.2f} 当前价={current_price:.2f} "
+                 f"基准={_base_src}={base_price:.2f} 委托价={limit_price:.2f} "
                  f"{deviation_str}"
                  f"占用 {required_amount:.0f} (累计占用 {reserved_cash:.0f}) order_id={order_id}")
 
+    # ★【2026-10-08 加固 ✓】**"跳过"必须自洽** ✗→✓：
+    #   原先只累加 parse/sell/buy ✗ ⇒ **科创板跳过** ✗ 与**方向未识别** ✗ 都不进总数 ✗
+    #   ⇒ 日志会"少算"✗（本次加固正是要消灭"看不见的丢失"✓）。
+    #   ⚠️ 现在：`跳过` = **所有未提交条数** ✓（分类日志里的各项之和 = 这里 ✓）。
     log.info(f"[KHunter] 信号处理完成: 卖出{sell_count}条, 买入{buy_count}条, "
-             f"跳过{parse_skip_count + sell_skip_count + buy_skip_count}条")
+             f"跳过{parse_skip_count + sell_skip_count + buy_skip_count + star_market_skip_count + unknown_side_skip_count}条"
+             + (f"（其中 科创板{star_market_skip_count}条 / 方向未识别{unknown_side_skip_count}条 ✗）"
+                if (star_market_skip_count + unknown_side_skip_count) else ""))

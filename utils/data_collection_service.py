@@ -807,7 +807,63 @@ class DataCollectionService:
                     else:
                         rows[_c] = f'失败 ✗: {str(e)[:120]}'
                         logger.error(f'指数 ADX 回填失败 {_c} ✗: {e}', exc_info=True)
-            return {'start': start, 'end': end, 'rows': rows}
+            # ★★【2026-10-10 用户要求 ✓】**拥挤度跟着 ADX 一起做** ✗→✓ ★★
+            #   用户原话 ✓："初始化、自动更新好像**没有**计算拥挤度" ✓
+            #     → "**建议和 adx 初始化，更新一起完成。**" ✓
+            #   为什么该绑在一起 ✗✓（与日更**同一条口径** ✓）：拥挤度的输入就是
+            #     本步刚写下的 `market_index_adx.close`（板块指 vs 全A ✓，见
+            #     `utils/sector_crowding.py` ✓）⇒ ADX 一就绪 ⇒ 拥挤度**立刻**可算 ✓。
+            #   ⚠️ 分开做的后果（用户实测 ✓）：点了"一键全量初始化" ✓，
+            #     历史拥挤度仍是空的 ✗ ⇒ 回测里那条规则**天天空转**✗✓
+            #     （缺数据 ⇒ 闸门保守**不触发** ✓，看不出错、但也就永远不生效 ✗）。
+            #   ⚠️⚠️ **区间必须传 `None`** ✗✓：= **全历史回填** ✓ ——
+            #     与日更的"板块拥挤度那一步"（只算当天 ✓）**刻意相反** ✗✓
+            #     （那边传 `trade_date_yyyymmdd` ✓）：
+            #     初始化就是要**补齐历史** ✓；`UPDATE` 幂等 ✓ ⇒ 可反复重跑 ✓
+            #     （实测 ✓：全历史 ≈ 1600 日 × 4 指数 ✓，纯 `UPDATE` 秒级 ✓）。
+            #   ⚠️ **纯读库、不联网** ✗✓ ⇒ **不**过 `guard_online_call` ✓
+            #     （本步整体已因 ADX 需要联网 ✓；拥挤度这一段不额外引入网络依赖 ✓）。
+            #   ⚠️ 失败隔离 ✓：本块**自吞**异常 ⇒ 绝不把"ADX 这一维度"记成失败 ✗
+            #     （ADX 确实已成功落库 ✓；拥挤度只是**派生列** ✓ ⇒ 如实记录 ✓，
+            #      且日更那一步自带**缺口自愈**会接着补 ✓）。
+            #   ⚠️⚠️ **本注释刻意不写"方括号 + 第N步"** ✗✓：那种写法会**抢走**
+            #     `test_sector_crowding.TestDailyUpdateWiring::test_第13步必须排在第12步之后`
+            #     的**锚点** ✗ ⇒ 那条守卫当场变红 ✗✓（我这一轮就踩过一次 ✓，
+            #     是该用例 docstring 早就警告过的坑 ✓）。
+            #   ⚠️⚠️ **结果放在 `stats['crowding']`，绝不塞进 `rows`** ✗✓：
+            #     `rows` 是"**逐指数一行**"的语义 ✓（含"跳过/失败"字样 ✓）——
+            #     已有用例就靠 `rows.values()` 做全量断言 ✗（`test_permission_skip` ✓）
+            #     ⇒ 往里面塞一项会**凭空弄红**它们 ✗✓（不是功能问题 ✗，是**语义污染**✗）。
+            #   ⚠️⚠️ **只在 ADX 真有落库时才算** ✗✓（判据：至少**一个**指数返回了
+            #     结果对象 ✓ —— `backfill_one()` 成功 ⇒ dict ✓；无权限/失败 ⇒ str ✓）：
+            #     拥挤度读的就是本步写下的 `close` ✓ ⇒ ADX 全没进去时算它**没有依据** ✓，
+            #     且能避免"逐指数全跳过"场景里白跑一轮 ✓（单测正是该场景 ✓）。
+            _ok_codes = [c for c, v in rows.items() if isinstance(v, dict)]
+            if not _ok_codes:
+                crowding_res = 'skipped：指数 ADX 未落库 ✓（拥挤度依赖它 ✓）'
+                self._add_init_log('  ℹ 指数 ADX 未就绪 ⇒ 板块拥挤度**跳过** ✓'
+                                   '（同一维度内 ✓，不额外计失败 ✓）')
+            else:
+                try:
+                    from utils.sector_crowding import update_all_sector_crowding
+
+                    _cr = update_all_sector_crowding(None)      # None = **全历史** ✓
+                    crowding_res = {
+                        'saved': _cr.get('saved'), 'rows_written': _cr.get('rows_written'),
+                        'skipped': _cr.get('skipped'), 'failed': _cr.get('failed')}
+                    self._add_init_log(
+                        f'  ✓ 板块拥挤度已回填（与 ADX **同批** ✓）：'
+                        f'板块 {_cr.get("saved") or []} ✓ / 写入 {_cr.get("rows_written")} 行 ✓'
+                        f'（**全历史** · 纯读库不联网 ✓）'
+                        + (f' / 跳过 {_cr.get("skipped")} ✓' if _cr.get('skipped') else '')
+                        + (f' / ⚠ 失败 {_cr.get("failed")} ✗（其余照常 ✓）'
+                           if _cr.get('failed') else ''))
+                except Exception as e:
+                    crowding_res = f'失败 ✗: {str(e)[:120]}'
+                    self._add_init_log(
+                        f'  ⚠ 板块拥挤度回填失败 ✗（**不影响 ADX 维度 ✓**）: {str(e)[:120]}')
+                    logger.warning(f'初始化：板块拥挤度回填失败（不影响 ADX ✓）: {e}')
+            return {'start': start, 'end': end, 'rows': rows, 'crowding': crowding_res}
 
         steps = (
             ('calendar', '交易日历', _calendar),
@@ -1047,7 +1103,14 @@ class DataCollectionService:
         9.  记录更新完成
         10. 计算并保存 **市场温度**
         11. 计算并保存 **风控状态**
-        12. 计算并保存 **全A指数 ADX**（与温度同批次产出 ✓）
+        12. 计算并保存 **大盘指数 ADX**（**多指数** ✓，与温度同批次产出 ✓）
+        13. 计算并保存 **板块拥挤度** ✓（★ 2026-10-10：科创板/创业板 相对 全A ✓）
+            ★ **必须排在第12步之后** ✗✓ —— 本步读的是第12步写下的 `close` ✓，
+              顺序颠倒 ⇒ 当天这行还不存在 ⇒ **每天都只会记"跳过"** ✗✓
+              （"看着接了、其实一次都没算"✗ —— 最难发现的那类 ✗）。
+            ⚠️ 口径 = **单日** ✓（只写 `target_date` ✓）⇒ 一次更新若跨多天（停机/连假 ✓），
+              **中间日不会被补** ✗（本步另有 `heal_missing_sector_crowding()` 缺口自愈 ✓）；
+              ★ 第12步（大盘 ADX）**已于 2026-11-20 改为连续补齐** ✓ ⇒ 不再是"同一取舍" ✗✓。
 
         ⚠️ **勾选项门控** ✗✓（`update_types` ✓）：`kline` ✓ / `fund_flow` ✓ / `local_data` ✓
           —— **未勾选 ⇒ 该步直接跳过** ✗（日志里也不会出现 ✗）
@@ -1654,12 +1717,28 @@ class DataCollectionService:
                 from utils.market_index_adx import update_all_index_adx
 
                 # 不使用缓存 ⇒ 确保取最新数据 ✓；逐个指数独立计算/落库 ✓
-                adx_res = update_all_index_adx(trade_date_yyyymmdd, use_cache=False)
+                # ★★【2026-11-20 用户要求 ✓】**必须连续补到最新** ✗→✓ ★★
+                #   用户原话 ✓：“计算 adx 时，只计算了一天，但实际上更新数据是更新了多天，
+                #   导致 adx 中断，请将 adx 计算保证连续更新到最新的日期。” ✓
+                #   ⇒ 传 `fill_from=last_update_date`（本次更新窗口起点 ✓）：
+                #     `update_all_index_adx()` 会从**库里最后一天之后**算到 `target_date` ✓，
+                #     窗口内漏算的日子一并自愈 ✓（一次取数 ✓ + 整段算 ADX ✓）。
+                adx_res = update_all_index_adx(trade_date_yyyymmdd, use_cache=False,
+                                              fill_from=last_update_date)
                 _saved, _skip = adx_res['saved'], adx_res['skipped']
                 _failed = adx_res['failed']
+                _filled = adx_res.get('filled') or {}
+                _filled_dates = adx_res.get('filled_dates') or {}
 
                 for _code in _saved:
-                    self._add_update_log(f"  ✓ 指数ADX已保存 [{_code}] ✓")
+                    _n = int(_filled.get(_code) or 1)
+                    if _n > 1:
+                        _ds = _filled_dates.get(_code) or []
+                        self._add_update_log(
+                            f"  ✓ 指数ADX已**连续补齐** [{_code}] ✓ {_n} 天 "
+                            f"（{_ds[0]} ~ {_ds[-1]} ✓）")
+                    else:
+                        self._add_update_log(f"  ✓ 指数ADX已保存 [{_code}] ✓")
                 if _skip:
                     # 非交易日/接口无数据 ⇒ 正常跳过 ✓（不算失败 ✓，与既有口径一致 ✓）
                     self._add_update_log(
@@ -1677,7 +1756,57 @@ class DataCollectionService:
             except Exception as e:
                 self._add_update_log(f"⚠ 大盘指数ADX计算失败: {str(e)}")
                 logger.warning(f"大盘指数ADX计算失败: {str(e)}")
-            
+
+            # 【第13步】计算并保存**板块拥挤度**（★ 2026-10-10 用户要求 ✓）
+            #   用户原话 ✓："请帮我每天计算**科创板和创业板**相对**全a**指数的拥挤度，
+            #     在数据库持久化，并在首页展示" ✓
+            #   · 口径 ✓：拥挤度 = 板块指数20日涨幅 − 全A20日涨幅（**pp** ✓）；
+            #     分位 = 该值在【**T 之前** 500 个交易日】里的分位（0~100% ✓，**无前视** ✓）；
+            #   · ★ **必须排在【第12步】之后** ✗✓：本步读的是 `market_index_adx` 的
+            #     `close` ✓ ⇒ 第12步没跑完 ⇒ 今天这行**还不存在** ⇒ 会算不出 ✓
+            #     （所以顺序不能颠倒 ✗✓；万一取不到 ⇒ 记"跳过"✓ 而不是报错 ✓）。
+            #   · 幂等 ✓：写入是 `UNIQUE(trade_date, sector_code)` 的 upsert ✓ ⇒
+            #     同一天重跑/多次重跑**都只留一行** ✓（与 ADX 同惯例 ✓）。
+            #   · 失败隔离 ✓：单板块失败只记它 ✓，绝不影响主流程（照抄第12步 ✓）。
+            self._add_update_log("【第13步】计算并保存板块拥挤度（科创板 / 创业板 相对 全A ✓）...")
+            try:
+                from utils.sector_crowding import update_all_sector_crowding
+
+                cr_res = update_all_sector_crowding(trade_date_yyyymmdd)
+                for _s in cr_res['saved']:
+                    self._add_update_log(f"  ✓ 板块拥挤度已保存 [{_s}] ✓")
+                if cr_res['skipped']:
+                    self._add_update_log(
+                        f"ℹ 板块拥挤度跳过（非交易日或指数数据未就绪 ✓）: "
+                        f"{', '.join(cr_res['skipped'])}")
+                # ★★【2026-10-10 用户要求 ✓】「缺口自愈」结果也打进日志 ✗→✓
+                #   用户原话 ✓："**A**" ✓（方案 A = 日更跑完后，顺带补齐最近
+                #     N 天内"拥挤度仍为空"的行 ✓；见
+                #     `utils/sector_crowding.heal_missing_sector_crowding()` ✓）。
+                #   ⚠️ **只在真补了行时**打这一行 ✓（0 行不打 ✗）——
+                #     否则日更日志会天天多一行"0 行"噪声 ✗。
+                _heal = cr_res.get('heal') or {}
+                if _heal.get('rows_written'):
+                    self._add_update_log(
+                        f"  ✓ 板块拥挤度**已自愈** ✓ 补齐 {_heal['rows_written']} 行"
+                        f"（回溯 {_heal.get('lookback')} 个交易日 ✓）: "
+                        f"{', '.join(_heal.get('healed') or [])}")
+                for _s, _err in cr_res['failed'].items():
+                    self._add_update_log(f"⚠ 板块拥挤度失败 [{_s}]: {str(_err)[:120]}")
+                if not cr_res['failed']:
+                    self._add_update_log(
+                        f"✓ 板块拥挤度完成：成功 {len(cr_res['saved'])} 个 / "
+                        f"跳过 {len(cr_res['skipped'])} 个 "
+                        f"（板块={', '.join(cr_res['sectors'])} ✓）")
+                logger.info(f"板块拥挤度已处理: {trade_date_yyyymmdd} - "
+                            f"成功={cr_res['saved']} 跳过={cr_res['skipped']} "
+                            f"失败={cr_res['failed']}")
+
+            except Exception as e:
+                self._add_update_log(f"⚠ 板块拥挤度计算失败: {str(e)}")
+                logger.warning(f"板块拥挤度计算失败: {str(e)}")
+
+
             # 检查是否有数据被成功更新
             total_added = self.update_status['totalStats']['kline_added'] + self.update_status['totalStats']['fund_flow_added']
             total_updated = self.update_status['totalStats']['kline_updated'] + self.update_status['totalStats']['fund_flow_updated']
@@ -2023,7 +2152,9 @@ class DataCollectionService:
         logger.info(f"[更新] {_msg}")
 
     #: 更新流水线的步骤总数 ✓（用于"环节/总步数"展示 ✓）
-    _TOTAL_STAGES = 12
+    #: ⚠️ **加了新步骤必须同步这里** ✗✓（本次【第13步】板块拥挤度 ✓）——
+    #:   否则"共 N 步"与实际不符 ✗，且 `test_update_progress_logs` 会当场红 ✓。
+    _TOTAL_STAGES = 13
 
     def _mark_stage_skipped(self, reason: str = '') -> None:
         """★★【2026-09-29 用户要求 ✓】把**当前主环节**标记为"**本步跳过**" ✗→✓ ★★

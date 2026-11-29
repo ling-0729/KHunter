@@ -57,6 +57,8 @@ def _get_default_mapping():
     """
     default_map = {
         'ContinuousRisingWithVolumeStrategyV2': '连阳回调策略',
+        # ★【2026-10-19 补登记 ✓】低位企稳策略（原缺 ✗ ⇒ 回测按中文名解析会**找不到** ✗）
+        'LowStabilizeStrategy': '低位企稳策略',
         'ResistanceBreakoutStrategy': '阻力位突破策略',
         'MainUptrendDipBuyStrategy': '主升低吸策略',
         'NewStockDrawdownStrategy': '次新腰斩策略',

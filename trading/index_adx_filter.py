@@ -15,13 +15,58 @@
 
 | 档 ✓ | 条件 ✓ | 上限 ✓ |
 |---|---|---|
-| 规则1 ✓ | `ADX > 25` ∧ `dir=上升` ✓ | **100%** ✓ |
+| 规则1 ✓ | `ADX > 25` ∧ ★**连续 ≥2 天** ✓ ∧ ★**门槛日（= 第 2 天）必须"后一天 > 前一天"** ✓ ∧ ★**方向 = `dir=上升` 或 `多头`（`+DI > −DI`）** ✓ | **100%** ✓ |
 | 规则2 ✓ | `ADX < 18` ∧ `dir=上升` ∧ ★**指数收盘 > MA20** ✓ | **50%** ✓ |
-| 其他 ✓ | `18≤ADX≤25` ✗ / `dir≠上升` ✗ / ★**ADX<18 但收盘 ≤ MA20** ✗ / 缺数据 ✗ | **0% ⇒ 不允许开仓** ✓ |
+| 其他 ✓ | `18≤ADX≤25` ✗ / ★**方向不满足** ✗（规则1 处 = `dir≠上升` **或 非多头** ✗；其余处 = `dir≠上升` ✗）/ ★**ADX>25 但未连续 ≥2 天（或门槛日未递增）** ✗ / ★**ADX<18 但收盘 ≤ MA20** ✗ / 缺数据 ✗ | **0% ⇒ 不允许开仓** ✓ |
+
+★ **规则1 的「收盘 > MA20」已按用户要求去除** ✓（2026-10-08 ✓，同日**先加后撤** ✗→✓）：
+用户原话 ✓："**去除 >ma20，但是增加 至少连续≥2天 而且 后一天>前一天 而且 dir上升**" ✓
+⇒ **规则1 不判均线** ✓（连"开关 / 配置键 / 界面控件"都**一并删除** ✗✓ —— 不留僵尸配置 ✗）；
+⚠️ 规则2 的「收盘 > MA20」是**另一码事** ✓ **原样保留** ✓（`index_cap_low_require_above_ma` ✓）。
+
+★ **规则1 的「连续 ≥2 天」+「逐日递增」附加条件** ✓（2026-10-08 用户要求 ✓）：
+用户原话 ✓："**判定大盘仓位控制时，大盘 adx 应该满足 adx>25 至少 2 天，而且 dir 上升**" ✓。
+· 口径 ✓：**含判定那根在内、往前连续** > 25 **且多头**（`+DI>−DI`）的天数 ≥ **2** ✓（`_above_stats_at(require_bull=True)` ✓）；
+· ★ **门槛日要求递增** ✓（用户原话 ✓："**当天是第二天 >25 时要求递增** ✓"；**不是逐日递增** ✗）：
+  · **门槛日** = 判定日恰好是"连续 >25 的**第 N 天**"（`high_streak == 门槛` ✓）
+    ⇒ 必须 `adx(判定那根) > adx(前一根)` ✓（**只查这一步** ✓）；
+  · **越过门槛之后**（第 N+1 天起 ✓）⇒ **只看 `ADX>25` ∧ `dir 上升` ∧ `多头`** ✗✓
+    （⚠️ **不要求每天递增** ✗ —— 用户本轮明确澄清 ✓）；
+  · ⚠️ 为什么它**不是恒真** ✗✓：`dir` 由 ADX 连续两日同向推出 ✓ **且拐点后沿用前一日** ✗
+    ⇒ `dir=上升` 时**当天仍可能在跌** ✗（实测真库 **56 天** ✓）；
+· ★ **为什么故意这么严** ✓（2026-10-08 用户口径 ✓）："**就按这个规则，避免小反弹追高被套**" ✓
+  —— ⇒ **两类都不放行** ✗✓：① **单日脉冲**（只 1 天 >25 ✗）；
+  ② **跌两天之后的单日大反弹** ✗（`26 > 25.3` 但 `25.3 < 25.4` ⇒ 不构成"两日同向" ⇒ `dir` **沿用下降** ✓）。
+  实例 ✓（用户逐日复核过的串 ✓`23, 24, 25.5, 25.4, 25.3, 26, 27` ✓）：
+  **前 6 天全 0%** ✓、**第 7 天（27）才 100%** ✓
+  （守卫 ✓：`test_index_adx_gate.py::TestRule1MinDaysAndStep::test_连跌两日后单日大反弹也不放行` ✓）。
+· 取数 ✓：与判档**同一根、同一状态机** ✓（共用 `_index_of` + `_series` ✓ ⇒ **不可能**出现
+  "ADX 按 T-1 判 ✓ 但连击数按另一根数 ✗"的口径分裂 ✓）；
+· ⚠️ 只加在**规则1** ✗✓（规则2 `ADX<18` **不受影响** ✓ —— 与 09-30 那次"只加在规则2"同取向 ✓）；
+· ⚠️ **不足** ⇒ 落**兜底**档 ✓（`rule_id='other'` ✓ ⇒ 默认 0% ⇒ **不允许开新仓** ✓，
+  与"缺数据 ⇒ 不允许开仓"**同保守取向** ✓）⇒ 板块回退判"是否放行"也**同步变严** ✓；
+· 可关 ✓（`index_cap_high_min_days: 1` ⇒ **旧行为**：单日 >25 即 100% ✓，供 A/B 对比 ✓）。
+
+★★ **规则1 的「方向 = 上升 ∧ 多头」** ✓（2026-11-03 用户要求 ✓ → **收紧** ✗）：
+用户原话 ✓："**请将规则1增加 ∧ (+DI > −DI)，门槛也加上**" ✓。
+· ⇒ 规则1 方向 ✓ = **`dir=上升` ∧ `+DI > −DI`** ✓（**两者同时满足** ✓）；
+· ★ **"多头"的口径** ✓：数据库 `trend_direction`（`+DI > −DI`）✓ ⇒ `is_bull_di()` ✓
+  （与 `utils/market_index_adx.py::_direction` **同源** ✓：`> ⇒ 多头` / `< ⇒ 空头` / `== ⇒ 缠绕` ✓）；
+· ★ **"门槛也加上"** ✓：连击统计走 `_above_stats_at(..., require_bull=True)` ✓
+  ⇒ **连续 >25 只累计「同时 `+DI>−DI`」的交易日** ✓（遇非多头日 ⇒ 连击中断 ✓）；
+  门槛日仍要求 `ADX` 递增 ✓（原口径不变 ✓）；
+· ⚠️⚠️ **沿革** ✓：2026-10-09 → 2026-11-02 是 **`dir=上升` 或 `多头`** ✗ ⇒
+  10 月单边下跌（ADX 23→55、`dir` 天天上升、但 `+DI < −DI`）被判成 **100%** ✗ → 现已收紧 ✓；
+· ⚠️ **缺 `+DI`/`−DI`** ⇒ 按**非多头**保守处理 ✓（→ 兜底 ✓，**绝不**抛 ✗）；
+  `+DI == −DI`（**缠绕** ✓）⇒ **不算多头** ✗✓；
+· ⚠️ 规则2 / 兜底 **一律不动** ✓（规则2 仍只认 `dir=上升` ✓）；
+· ⚠️ `index_cap_high_allow_bull` 键**保留** ✗✓ 但**不再做 OR 放宽** ✓
+  （true/false **行为一致** ✓，仅为历史配置兼容 ✓）。
 
 ★ **规则2 的「收盘 > MA20」附加条件** ✓（2026-09-30 用户要求 ✓）：
 用户原话 ✓："大盘仓位控制规则：**adx<18 时增加条件，dir 上升，而且 >ma20**" ✓。
-· 只加在**规则2** ✗✓（规则1 `ADX>25` **不受影响** ✓）；
+· ⚠️ 沿革 ✓：2026-09-30 时**只加在规则2** ✗ ⇒ 2026-10-08 曾短暂"规则1 也加"✗ ⇒
+  **同日即被用户撤回**（"**去除 >ma20**" ✓）⇒ 现在**只有规则2 判 MA** ✓✓；
 · 数据源 ✓：`market_index_adx.close` ✓ —— 与 ADX **同一张表** ✓（⇒ 零联网 ✓、无需新增采集 ✓、
   与 ADX 状态**同一 T-1 纪律** ✓ 不可能漂移 ✗）；
 · ⚠️ **MA 不足 20 根 ⇒ 保守**（落兜底 ✓，与"缺数据 ⇒ 0%"同取向 ✓）；
@@ -46,6 +91,8 @@
 |---|---|---|
 | `enable_index_position_cap` ✓ | **关** ✗（`adx` 预设 **开** ✓） | ★ **仓位上限总开关** ✓ |
 | `index_cap_high_adx` / `index_cap_high_ratio` ✓ | **25** / **100%** ✓ | 规则1 ✓ |
+| ★ `index_cap_high_min_days` ✓ | **2** ✓ | 规则1 是否要求 `ADX>25` **连续 ≥N 天且逐日递增** ✓（**1 ⇒ 不加该条件** ✓，A/B 用 ✓；范围 1~60 ✓） |
+| `index_cap_high_allow_bull` ✓ | **`true`** ✓ | ⚠️ **2026-11-03 起不再放宽** ✗✓：规则1 恒为 `dir=上升` ∧ `多头`（`+DI>−DI`）✓ ⇒ 本键 true/false **行为一致** ✓（保留仅为历史配置兼容 ✓） |
 | `index_cap_low_adx` / `index_cap_low_ratio` ✓ | **18** / **50%** ✓ | 规则2 ✓ |
 | ★ `index_cap_low_require_above_ma` ✓ | **开** ✓ | 规则2 是否**加**「收盘 > MA20」✓（关 ⇒ 旧行为 ✓） |
 | ★ `index_cap_ma_period` ✓ | **20** ✓ | MA 周期 ✓（2~250 ✓，非法回落 20 ✓） |
@@ -58,6 +105,7 @@
 """
 import bisect
 import logging
+import math
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -95,6 +143,47 @@ DEFAULT_INDEX_CODE = '000985.CSI'
 #   ⚠️ 判定用 **T-1** 状态 ✓（防前视 ✓，与大盘闸门**同一份状态** ✓ `_state_at` ✓）。
 DEFAULT_INDEX_POSITION_CAP = False           #: 总开关默认**关** ✗（`adx` 模式预设 **开** ✓）
 DEFAULT_CAP_HIGH_ADX = 25.0                  #: 规则1 ✓：ADX **> 25** ✓（严格 ✓）
+#: ★★【2026-10-08 用户要求 ✓】**规则1 追加"连续 ≥ N 天"确认** ✗→✓ ★★
+#:   用户原话 ✓："**判定大盘仓位控制时，大盘 adx 应该满足 adx>25 至少 2 天，而且 dir 上升**" ✓
+#:   · 语义 ✓：判定那根（含）往前**连续** > `index_cap_high_adx` 的天数 ≥ 本值 ✓
+#:     （⚠️ **断一天就重新数** ✗ ⇒ "两天断续"**不算** ✓）；
+#:   · 置 **1** ⇒ **旧行为** ✓（单日 >25 即 100% ✓ —— 供 A/B 对比 ✓）；
+#:   · 范围 1~60 ✓（非法回落 2 ✓，见 `resolve_position_cap_rules` ✓）；
+#:   · ⚠️ 只作用于**规则1** ✗✓（规则2 `ADX<18` 不受影响 ✓）。
+DEFAULT_CAP_HIGH_MIN_DAYS = 2
+#: ★★【2026-10-13 用户要求 ✓】**规则2 的「连续 ≥N 天 + 门槛日」限制**（镜像规则1 ✓）✗→✓ ★★
+#:   用户原话 ✓："**规则2入场也采用类似规则1，增加门槛日限制。**" ✓
+#:   ⇒ 规则2 判定 = `ADX < index_cap_low_adx` **连续 ≥ `index_cap_low_min_days`（默认 2 ✓）天**
+#:     ∧ **门槛日（= 第 N 天）须"后一天 > 前一天"** ✓（★ 与规则1 **同向** ✗✓：
+#:     要动能**抬升** ⇒ 不拒"ADX 正从地板抬起"的入场 ✓，只挡"**边跌边刚算达标**"✗）；
+#:     ⚠️ **越过门槛日**（`below > N`）⇒ **不再要求递增** ✗✓（与规则1 逐字同构 ✓）。
+#:   ⚠️ 置 **1** ⇒ **旧行为**（单日 < 阈值即放行 ✓，供 A/B ✓）—— 与 High 同约定 ✓。
+DEFAULT_CAP_LOW_MIN_DAYS = 2
+#: ★★【2026-10-09 用户要求 ✓（REQ-2026-011）】**规则1 第三条方向条件放宽** ✗→✓ ★★
+#:   用户原话 ✓："我希望**重新定义规则一**的条件：**1、adx>25** ✓；
+#:     **2、门槛日需要两天>25且后一天>前一天** ✓；**3、dir上升或多头**" ✓
+#:   ⇒ 语义 ✓：规则1 的方向条件 = **`dir=上升` 或 `多头`** ✓
+#:     （★ 用户 2026-10-09 追问后明确 ✓："**确定就是数据库中的 `trend_direction`
+#:       （`+DI > −DI`）**" ✓ ⇒ 判定见 `is_bull_di` ✓；同源定义
+#:       `utils/market_index_adx.py::_direction` ✓）
+#:   ⚠️⚠️ **只放宽规则1** ✗✓（**其余一律不动** ✗✓ —— 用户 2026-10-09 原话：
+#:     "**不改规则2，也不改兜底回退规则2的条件**" ✓）：
+#:       · 规则2（`ADX<18` ✓）仍**只认 `dir=上升`** ✗✓；
+#:       · 兜底 ✓ 判据不动 ✓；
+#:       · ★ **兜底 ⇒ 板块回退**（`_board_index_cap` ✓）同样**只认 `dir=上升`** ✗✓
+#:         （该分支**显式**传 `allow_bull=False` ✓ —— 见该函数注释 ✓）。
+#:   ⚠️ 置 **`false`** ⇒ **逐字旧行为** ✓（只认 `dir=上升` ✓）—— 供 **A/B 对比** ✓
+#:     （★ 用户 2026-10-09 要求："**留开关，并在前端可以设置**" ✓）。
+#:   ★ 影响面实测 ✓（真库 `000985.CSI` ✓ 1637 天 ✓）：规则1 天数 **363 → 478**（**+115** ✓）；
+#:     ⚠️ 新增 115 天**全部是 `dir=下降`** ✗、其中 **103 天（90%）判定那根 ADX 仍在跌** ✗
+#:     ⇒ 本键是**"放松"** ✓，不是微调 ✗（设计说明书 REQ-2026-011 §3 ✓）。
+DEFAULT_CAP_HIGH_ALLOW_BULL = True
+#: ★★【2026-10-08 用户要求 ✓】**已去除**：规则1 **不再**要求「指数收盘 > MA20」✗✓ ★★
+#:   用户原话 ✓："**去除 >ma20，但是增加 至少连续≥2天 而且 后一天>前一天 而且 dir上升**" ✓
+#:   ⇒ 规则1 只判 ADX 侧三条 ✓（连续 ≥N 天 ✓ + 逐日递增 ✓ + dir 上升 ✓）；
+#:   ⚠️ 规则2 的「收盘 > MA20」是**另一码事** ✓ 原样保留 ✓（`DEFAULT_CAP_LOW_REQUIRE_ABOVE_MA` ✓）。
+#:   ⚠️ 曾短暂存在的 `index_cap_high_require_above_ma` 键**已整体删除** ✗✓
+#:     （白名单 / yaml / 界面 / 判定 都不留半开档 ✗ —— 避免"两套口径相冲" ✓）。
 DEFAULT_CAP_HIGH_RATIO = 1.0                 #: 规则1 ✓：上限 **100%** ✓
 DEFAULT_CAP_LOW_ADX = 18.0                   #: 规则2 ✓：ADX **< 18** ✓（严格 ✓）
 DEFAULT_CAP_LOW_RATIO = 0.5                  #: 规则2 ✓：上限 **50%** ✓
@@ -120,6 +209,7 @@ DEFAULT_CAP_USE_SIGNAL_DAY = True
 #: ★ MA 周期 ✓（默认 **20** ✓；`>MA20` 是用户原话 ✓）—— 非法（<2 / >250）⇒ 回落 20 ✓
 DEFAULT_CAP_MA_PERIOD = 20
 DEFAULT_CAP_OTHER_RATIO = 0.0                #: ★ 兜底 ✓ ⇒ **0% = 不允许开仓** ✓（用户口径 ✓）
+DEFAULT_CAP_RET60_FLOOR = -0.05              #: ★ 2026-11-03 ✓ 规则1：`ret60 > -5%` ✓
 #:   ⚠️ 规则2 的**附加条件不满足**（`ADX<18` 但收盘 ≤ MA20 ✓ / MA 不足 ✓）**也落本档** ✓
 #:     —— 与"缺数据 ⇒ 不允许开仓"**同取向** ✓（保守 ✓），且**归因明确** ✓（日志写明是哪一条 ✗✓）
 #: ★【2026-09-29 用户要求 ✓】**不开新仓当日是否跳过"选股执行"**（默认 **开** ✓ = 用户现行口径 ✓）
@@ -139,6 +229,14 @@ _CODE_TTL = 60.0
 #: ★【2026-09-30 用户要求 ✓】指数**收盘价**序列缓存 ✓（**同一张表 `market_index_adx`** ✓
 #:   同一**表指纹** ✓ ⇒ 数据一更新自动重建 ✓，与 ADX 状态**永不漂移** ✗✓）—— 供规则2 `>MA20` ✓
 _CLOSE_CACHE: Dict[str, Dict] = {}
+#: ★【2026-11-12 ✓】指数**收盘价 dir** 逐日表缓存 ✓（v2.2 规则用 ✓；与 `_series` 同指纹 ✓）
+_CLOSE_DIR_CACHE: Dict[Tuple, Dict] = {}
+_RET_CACHE: Dict = {}
+#: ★★【2026-10-09 用户要求 ✓（REQ-2026-011）】指数 **`+DI` / `−DI`** 序列缓存 ✓
+#:   （**同一张表 `market_index_adx`** ✓ 同一**表指纹** ✓ ⇒ 与 ADX 状态 / 收盘价**永不漂移** ✗✓）
+#:   —— 供**规则1 的「多头」条件** ✓（★ 用户 2026-10-09 明确 ✓："**确定就是数据库中的
+#:   `trend_direction`（`+DI > −DI`）**" ✓）。**不联网** ✗（表里已落库 ✓）。
+_DI_CACHE: Dict[str, Dict] = {}
 
 
 def _load_engine_yaml() -> Dict:
@@ -194,12 +292,21 @@ def resolve_index_adx_code(config: Optional[Dict] = None) -> str:
 
 
 def resolve_index_adx_dir_mode(config: Optional[Dict] = None) -> str:
-    """方向口径 ✓ —— **回落 `adx_dir_mode`** ✓（默认 `two_day` = 连续两日同向 ✓）"""
+    """**大盘方向判定口径** ✓ —— 默认 **`two_day`（2 日同向）** ✓
+
+    用户口径 ✓（2026-11-12）："默认为 2 日" ✓
+    取值 ✓：
+      · `two_day`（**默认** ✓）：**连续两日同向**才算方向，否则**沿用前一日** ✓
+        （= 防来回翻向 ✓；与个股共用同一个状态机 ✓）；
+      · `epsilon`：**单日变化超过阈值**才改向 ✓（阈值 `DIRECTION_EPSILON` ✓）。
+    ⚠️ 旧行为曾"回落 `adx_dir_mode`"✗ —— 那会让"大盘方向"随**个股**配置漂移 ✗ ✓
+      ⇒ 已改为**独立默认 `two_day`** ✓（不配就是 2 日 ✓，不再被个股口径带走 ✓）。
+    """
     from utils.backtest_mode import effective
     from utils.stock_adx_state import resolve_dir_mode
     raw = effective('index_adx_dir_mode', config, _load_engine_yaml(), default=None)
     if not raw:
-        raw = effective('adx_dir_mode', config, _load_engine_yaml(), default=None)
+        raw = 'two_day'                             # ★ 默认 2 日同向 ✓
     return resolve_dir_mode(raw)
 
 
@@ -275,6 +382,48 @@ def clear_index_adx_cache() -> None:
     _SIG_CACHE.clear()
     _CODE_CACHE.clear()
     _CLOSE_CACHE.clear()                      # ★ 收盘价序列也要清 ✓（2026-09-30 ✓）
+    _CLOSE_DIR_CACHE.clear()                  # ★ v2.2 的收盘 dir 表也要清 ✓（2026-11-12 ✓）
+    _RET_CACHE.clear()                        # ★ ret60 序列也要清 ✓（2026-11-03 ✓）
+    _DI_CACHE.clear()                         # ★ `+DI`/`−DI` 序列也要清 ✓（2026-10-09 ✓）
+
+
+def _index_of(dates: List[str], signal_date: str,
+              use_signal_day: bool = False) -> int:
+    """★ 定位「**判定所用的那一根**」在 `dates` 里的下标 ✓（`-1` = **无可用根** ✗）
+
+    ★【2026-10-08 抽出 ✓】**唯一取根口径** ✗✓：`_state_at`（判档 ✓）与
+      `_streak_above_at`（数「ADX>25 连续几天」✓）**共用本函数** ✗ ⇒ 两处
+      **不可能取到不同的根** ✓✓（否则会出现"ADX 按 T-1 判 ✓、连击数却按另一根数 ✗"
+      这种最难查的口径分裂 ✗）。
+
+    ⚠️ 语义 ✓（与 2026-10-07 实盘口径一致 ✓）：
+      · 默认 ⇒ **严格早于信号日的最后一根** ✓ = **T-1** ✓（防前视 ✓）；
+      · `use_signal_day=True`（**仅实盘** ✓）⇒ 有**信号日当天**那根就用它 ✓，
+        没有 ⇒ **回落 T-1** ✓（保守 ✓，绝不用"未来"那根 ✗）。
+    """
+    i = bisect.bisect_left(dates, signal_date)   # 严格早于 T 的最近一根的位置 ✓ = T-1 ✓
+    if use_signal_day and i < len(dates) and dates[i] == signal_date:
+        return i
+    return i - 1
+
+
+def _norm_day(value) -> str:
+    """把日期统一成 `YYYYMMDD` 字符串 ✓（`str` / `date` / `datetime` 都认 ✓）
+
+    ★【2026-11-12 修 ✓】**实测事故** ✗✓：实盘卖出链路把 `trade_date` 当 **`date` 对象**
+      传进来 ✗ ⇒ `bisect_left(字符串列表, date)` ⇒
+      `TypeError: '<' not supported between instances of 'str' and 'datetime.date'`
+      ⇒ 拥挤度判读整体异常（日志里那条 "拥挤度取数异常 ✗('<' not supported…)"）✗✓。
+    ⇒ 所有"按日期查状态"的入口**先归一化** ✓（根治：不再依赖调用方类型 ✓）。
+    """
+    if value is None:
+        return ''
+    if hasattr(value, 'strftime'):
+        try:
+            return value.strftime('%Y%m%d')
+        except Exception:                         # 极端对象 ⇒ 退回字符串处理 ✓
+            pass
+    return str(value).replace('-', '').strip()[:8]
 
 
 def _state_at(signal_date: str, index_code: str, dir_mode: str,
@@ -292,17 +441,14 @@ def _state_at(signal_date: str, index_code: str, dir_mode: str,
         `{'state_date','adx','dir','band','error'}` ✓ —— `error` **非空** ⇒ 调用方须**保守处理** ✓
     """
     out = {'state_date': '', 'adx': None, 'dir': '', 'band': '', 'error': ''}
+    signal_date = _norm_day(signal_date)          # ★ 日期归一化（date/str 都能进 ✓）
     try:
         dates, states = _series(index_code, dir_mode)
     except Exception as e:                       # 取数/回放异常 ⇒ 交给调用方**保守处理** ✓
         out['error'] = f'大盘 ADX 读取失败 ✗({e}) ⇒ 保守拒绝 ✓'
         return out
-    i = bisect.bisect_left(dates, signal_date)   # 严格早于 T 的最近一根的位置 ✓ = T-1 ✓
-    # ★【2026-10-07 ✓】实盘口径 ✓：有 T 日那根就用它 ✓；没有 ⇒ 回落 T-1 ✓（保守 ✓）
-    if use_signal_day and i < len(dates) and dates[i] == signal_date:
-        j = i
-    else:
-        j = i - 1
+    # ★【2026-10-08】取根口径**下沉到 `_index_of`** ✗→✓（与 `_streak_above_at` 共用 ✓）
+    j = _index_of(dates, signal_date, use_signal_day)
     if j < 0:
         out['error'] = (f'大盘 ADX 无「{signal_date}」' +
                         ('当日及之前' if use_signal_day else '之前') +
@@ -312,6 +458,161 @@ def _state_at(signal_date: str, index_code: str, dir_mode: str,
     st = states[dates[j]]
     out.update(state_date=dates[j], adx=st.adx, dir=st.dir, band=st.band)
     return out
+
+
+def _above_stats_at(signal_date: str, index_code: str, dir_mode: str,
+                    threshold: float,
+                    use_signal_day: bool = False,
+                    require_bull: bool = False) -> Tuple[int, bool]:
+    """★ 截至「**判定那根**」（含）的两个数 ✓（2026-10-08 用户要求 ✓，本轮**再澄清** ✗→✓）
+
+    用户原话 ✓（**最新定稿** ✓）："**不是逐日递增** ✗，是**当天是第二天 >25 时要求递增** ✓，
+      **后面还是 `adx>25`，且 `dir 上升`** ✓"
+    ⇒ 口径 ✓（**只查门槛日那一步** ✓）：
+      · `above` = 往前**连续** `adx > threshold` 的天数 ✓（含判定那根 ✓，**严格 `>`** ✓）；
+      · ★ `step_up` = **判定那根是否高于它的前一根** ✓（= "后一天 > 前一天" ✓）；
+      · 调用方只在 **`above == 门槛 N`**（= 当天正好是"第 N 天"✓）时**才要求** `step_up` ✓；
+        一旦**越过**门槛日（`above > N` ✓）⇒ **不再要求每天递增** ✗✓（只 `> 阈值` ∧ `dir` ✓）。
+
+    ⚠️ 为什么这条**不是恒真** ✗✓（否则就没必要加 ✓）：
+      `dir`（`utils/stock_adx_state.step` ✓）由 **ADX 连续两日同向**推出 ✓，
+      **且"拐点后沿用前一日方向"** ✗ ⇒ **`dir=上升` 时当天仍可能在跌** ✗✓
+      （实测：真库里有 **56 天**属于"dir 上升但最后一步在跌" ✓）。
+
+    ★ **同一取根口径** ✗✓：与 `_state_at` 共用 `_index_of` + `_series` ✓
+      ⇒ "判档用的根"与"判这一步用的根"**永远是同一根** ✓✓（防口径分裂 ✓）。
+
+    ⚠️ 边界 ✓（**保守** ✓）：取数异常 / 无可用根 ⇒ 返回 `(0, False)` ✗
+      ⇒ 调用方按"不满足"处理 ✓（与"缺数据 ⇒ 不允许开仓"同取向 ✓，**绝不抛异常** ✗）。
+
+    Returns:
+        `(above, step_up)` ✓
+    """
+    try:
+        dates, states = _series(index_code, dir_mode)
+    except Exception as e:
+        logger.warning(f'【仓位上限】ADX 连击天数读取失败 ✗({e}) ⇒ 按 0 天保守处理 ✓')
+        return 0, False
+    j = _index_of(dates, signal_date, use_signal_day)
+    if j < 0:
+        return 0, False
+    thr = float(threshold)
+    # ★ 2026-11-03：`require_bull=True` ⇒ 连击只累计「ADX>阈值 ∧ +DI>−DI」的天数
+    #   （门槛也加多头条件）；遇到非多头日 ⇒ 连击中断（与“连续”语义一致）
+    di_map = _di_series(index_code) if require_bull else {}
+    above = 0
+    k = j
+    while k >= 0:
+        a = states[dates[k]].adx
+        if a is None or float(a) <= thr:
+            break                 # 不 > 阈值 ⇒ 到此为止 ✓
+        if require_bull:
+            _p, _m = di_map.get(dates[k], (None, None))
+            if not is_bull_di(_p, _m):
+                break             # ★ 非多头 ⇒ 连击中断 ✓
+        above += 1
+        k -= 1
+    # ★ "后一天 > 前一天" ✓
+    #   ⚠️【2026-10-13 ✓】原判据是 `above >= 2` ✗ ⇒ "回退口径要求**当天**递增"✓ 时
+    #     拿不到 `above == 1` 那天的比较结果 ✗（会被当成"未递增"✗ = 静默多拦 ✗）
+    #     ⇒ 放宽为 `above >= 1 且 j >= 1` ✓（**只多算一步** ✓，主判口径不受影响 ✗✓：
+    #       它只在 `above == _need(≥2)` 时读这个值 ✓）。
+    step_up = False
+    if above >= 1 and j >= 1:
+        try:
+            step_up = float(states[dates[j]].adx) > float(states[dates[j - 1]].adx)
+        except (TypeError, ValueError, KeyError, IndexError) as e:
+            logger.warning(f'【仓位上限】判定那根的相邻比较失败 ✗({e}) ⇒ 按"未递增"保守处理 ✓')
+            step_up = False
+    return above, step_up
+
+
+def _below_stats_at(signal_date: str, index_code: str, dir_mode: str,
+                    threshold: float,
+                    use_signal_day: bool = False) -> Tuple[int, bool]:
+    """★ **规则2 版**的"连续天数 / 门槛日"✓（= `_above_stats_at` 的镜像 ✓）
+
+    ★★【2026-10-13 用户要求 ✓】用户原话 ✓："**规则2入场也采用类似规则1，
+      增加门槛日限制。**" ✓
+    ⇒ 口径 ✓（与规则1 **逐字同构** ✗✓，只把"比较方向"翻过来 ✓）：
+      · `below` = 往前**连续** `adx < threshold` 的天数 ✓（含判定那根 ✓，**严格 `<`** ✓）；
+      · `step_up` = **判定那根是否高于前一根** ✓（★ **方向与规则1 相同** ✗✓）；
+      · 调用方只在 `below == 门槛 N`（= 当天正好"第 N 天"✓）时**才要求** `step_up` ✓；
+        越过门槛日（`below > N`）⇒ **不再要求** ✓。
+
+    ⚠️ 为什么步进方向**不跟着翻** ✗✓（**刻意** ✓，不是抄漏 ✗）：
+      若翻成"要求继续下行"✗ ⇒ 会把"**ADX 从 10 抬到 16、刚进 <18 区间**"✗
+      —— 那正是规则2 **最典型的入场形态** ✗ —— 一并拒掉 ✗✓。
+      那不是"门槛日限制"✗，而是**反向否决** ✗（与本条要求的用意相反 ✗）。
+
+    ⚠️ 边界（**保守** ✓）：取数异常 / 无可用根 ⇒ 返回 `(0, False)` ✓（**不抛** ✗）。
+    Returns: `(below, step_up)` ✓
+    """
+    try:
+        dates, states = _series(index_code, dir_mode)
+    except Exception as e:
+        logger.warning(f'【仓位上限】规则2 连续天数读取失败 ✗({e}) ⇒ 按 0 天保守处理 ✓')
+        return 0, False
+    j = _index_of(dates, signal_date, use_signal_day)
+    if j < 0:
+        return 0, False
+    thr = float(threshold)
+    below = 0
+    k = j
+    while k >= 0:
+        a = states[dates[k]].adx
+        if a is None or float(a) >= thr:
+            break                 # 不 < 阈值 ⇒ 到此为止 ✓
+        below += 1
+        k -= 1
+    # ★ "后一天 > 前一天" ✓（★ 与规则1 **同向** ✗✓；`below >= 2` 才有"第 2 天"可言 ✓）
+    step_up = False
+    if below >= 2:
+        try:
+            step_up = float(states[dates[j]].adx) > float(states[dates[j - 1]].adx)
+        except (TypeError, ValueError, KeyError, IndexError) as e:
+            logger.warning(f'【仓位上限】规则2 判定那根的相邻比较失败 ✗({e}) '
+                           f'⇒ 按"未抬升"保守处理 ✓')
+            step_up = False
+    return below, step_up
+
+
+def _up_steps_at(signal_date: str, index_code: str, dir_mode: str,
+                 use_signal_day: bool = False) -> int:
+    """★【2026-10-13 用户要求 ✓】**回退口径的"连续递增天数"** ✓
+
+    用户原话 ✓："**回退的 dir 改为 3 天连续递增才为上升**" ✓
+    ⇒ 返回：截至「**判定那根**」（含 ✓）**连续递增的步数** ✓：
+      · `2` ⇒ 判定那根 > 前一根 > 前二根 ✓（= 现行 `two_day` 的"上升" ✓）；
+      · `3` ⇒ 再多一步 ✓（回退要求的就是这个 ✓）；
+      · `0` ⇒ 判定那根**没有高于前一根** ✗（当天就在跌 ✓）。
+    ⚠️ **与 `dir` 的关系** ✗✓：`dir`（`two_day` ✓）要求 **2 步**；回退在此之上
+      **再加严到 3 步** ✓ ⇒ 效果 = "回退的 dir 门槛 = 3 天连续递增" ✓
+      （⚠️ **不改** `utils/stock_adx_state` 的公共口径 ✗ —— 那是个股/大盘/路由共用 ✓）。
+    ⚠️ 同一取根口径 ✓（`_index_of` + `_series` ✓）；异常/无根 ⇒ **0** ✓（保守 ✓ 不抛 ✗）。
+    """
+    try:
+        dates, states = _series(index_code, dir_mode)
+    except Exception as e:
+        logger.warning(f'【仓位上限】回退连续递增天数读取失败 ✗({e}) ⇒ 按 0 处理 ✓')
+        return 0
+    j = _index_of(dates, signal_date, use_signal_day)
+    if j < 1:
+        return 0
+    n = 0
+    k = j
+    while k >= 1:
+        try:
+            cur = states[dates[k]].adx
+            prv = states[dates[k - 1]].adx
+            if cur is None or prv is None or float(cur) <= float(prv):
+                break
+        except (TypeError, ValueError, KeyError, IndexError) as e:
+            logger.warning(f'【仓位上限】回退相邻比较失败 ✗({e}) ⇒ 停止计数 ✓')
+            break
+        n += 1
+        k -= 1
+    return n
 
 
 def _close_series(index_code: str) -> List[Tuple[str, float]]:
@@ -339,6 +640,111 @@ def _close_series(index_code: str) -> List[Tuple[str, float]]:
     return rows
 
 
+def _ret_series(index_code: str, n: int = 60) -> Dict[str, float]:
+    """指数 **n 日收益率**逐日表 ✓ `{日期: close/close[n] - 1}` ✓（带表指纹缓存 ✓）
+
+    ★ 2026-11-03 用户口径 ✓：规则1 改为 `ADX>25 ∧ ret60 > -5%` ✓
+    ⚠️ 不足 `n+1` 根 ⇒ **该日不放入映射** ✓ ⇒ 调用方回退旧判据（保守 ✓）。
+    """
+    key = (index_code, int(n))
+    sig = _signature(index_code)
+    hit = _RET_CACHE.get(key)
+    if hit and hit.get('sig') == sig:
+        return hit['map']
+    rows = _close_series(index_code)
+    out: Dict[str, float] = {}
+    for i in range(int(n), len(rows)):
+        d, c = rows[i]
+        prev = rows[i - int(n)][1]
+        if prev:
+            out[d] = c / prev - 1.0
+    _RET_CACHE[key] = {'sig': sig, 'map': out}
+    return out
+
+
+def _ret_at(index_code: str, date: str, n: int = 60) -> Optional[float]:
+    """取**判定那根**的 n 日收益率 ✓；取不到 ⇒ `None`（调用方回退旧判据 ✓）"""
+    try:
+        return _ret_series(index_code, n).get(str(date or ''))
+    except Exception as e:
+        logger.warning(f'【仓位上限】ret{n} 读取失败 ✗({e}) ⇒ 回退旧判据 ✓')
+        return None
+
+
+def is_bull_di(plus_di, minus_di) -> bool:
+    """★【2026-10-09 用户要求 ✓（REQ-2026-011）】**多头判定** ✓ —— **唯一实现** ✓（纯函数 ✓ 可单测 ✓）
+
+    用户原话 ✓："**1，确定就是数据库中的 `trend_direction`（`+DI > −DI`）**" ✓
+    ⇒ 口径 ✓ 与 `utils/market_index_adx.py::_direction` **完全同源** ✓
+      （`+DI > −DI` ⇒ `多头` ✓ / `<` ⇒ `空头` ✓ / `==` ⇒ `缠绕` ✓）。
+
+    ⚠️ **刻意保守** ✗✓（**绝不"在放宽的名义下顺手多放"** ✗）：
+      · `+DI == −DI`（仓库记作 **`缠绕`** ✓）⇒ **不算多头** ✗✓；
+      · 任一侧 **缺值 / 非数值 / 非有限** ⇒ **`False`** ✗✓
+        （⇒ 若同时 `dir≠上升` 就落**兜底** ✓ —— 与"缺数据 ⇒ 不允许开仓"**同取向** ✓，
+         **绝不**因"读不到"就放行 ✗）。
+
+    Args:
+        plus_di / minus_di: 判定那根的 DI 值（可为 `None` ✓）
+    Returns:
+        bool ✓ —— **True 仅当 `+DI > −DI`** ✓
+    """
+    try:
+        p = float(plus_di)
+        m = float(minus_di)
+    except (TypeError, ValueError):
+        return False
+    if not (math.isfinite(p) and math.isfinite(m)):
+        return False
+    return p > m
+
+
+def _di_series(index_code: str) -> Dict[str, Tuple[float, float]]:
+    """指数 **`+DI` / `−DI`** 逐日表 ✓ `{日期: (plus_di, minus_di)}` ✓（**带表指纹缓存** ✓）
+
+    ⚠️ ★ **必须复用 `_load_rows`** ✗✓（与 `_series` / `_close_series` **同一取数口、
+      同一表指纹** ✓ ⇒ 三者**永远同步** ✓，不可能出现"ADX 用新数据、DI 用旧数据"✗）；
+      **不联网** ✗（表里已落库 ✓）。
+    ⚠️ DI **任一缺值 / 非数值 / 非有限** 的行 ⇒ **不放进映射** ✗✓
+      ⇒ 查不到 ⇒ 调用方按 `(None, None)` ⇒ `is_bull_di(...) = False` ⇒ **非多头** ✓（保守 ✓）。
+    """
+    sig = _signature(index_code)
+    hit = _DI_CACHE.get(index_code)
+    if hit and hit.get('sig') == sig:
+        return hit['map']
+    out: Dict[str, Tuple[float, float]] = {}
+    for r in _load_rows(index_code):
+        d = str(r.get('trade_date') or '').replace('-', '')[:8]
+        if len(d) != 8:
+            continue
+        try:
+            p = float(r.get('plus_di'))
+            m = float(r.get('minus_di'))
+        except (TypeError, ValueError):
+            continue                          # 缺 DI ⇒ 跳过 ✓（不拿 0 冒充 ✗）
+        if math.isfinite(p) and math.isfinite(m):
+            out[d] = (p, m)
+    _DI_CACHE[index_code] = {'sig': sig, 'map': out}
+    return out
+
+
+def _di_at(index_code: str, state_date: str) -> Tuple:
+    """取**判定那根**的 `(plus_di, minus_di)` ✓（★ **同一根铁律** ✗✓）
+
+    ★ 为什么必须按 `state_date` 取 ✗✓：`state_date` 就是 `_state_at` 判档用的那一根 ✓
+      ⇒ 在这里**再定位一次日期**只会制造"两处取根口径"✗；
+      故调用方**直接传 `_state_at` 返回的 `state_date`** ✓ ⇒ 判档根 ≡ 判 DI 根 ✓✓
+      （与 `_above_stats_at` 共用 `_index_of` 同法 ✓）。
+    ⚠️ 取不到（表里没有该日 / DI 缺失 ✓）⇒ 返回 `(None, None)` ✓ ⇒ `is_bull_di` = **False** ✓ 保守 ✓；
+      **绝不抛异常** ✗（本函数在逐票逐日的热路径上 ✓）。
+    """
+    try:
+        return _di_series(index_code).get(str(state_date or ''), (None, None))
+    except Exception as e:                    # 取数异常 ⇒ 保守当"非多头" ✓
+        logger.warning(f'【仓位上限】指数 DI 读取失败 ✗({e}) ⇒ 按**非多头**保守处理 ✓')
+        return None, None
+
+
 def _ma_state_at(signal_date: str, index_code: str, period: int,
                  use_signal_day: bool = False) -> Dict:
     """规则2 附加条件所需的 **收盘 + MA** ✓
@@ -357,6 +763,7 @@ def _ma_state_at(signal_date: str, index_code: str, period: int,
     """
     out = {'close': None, 'ma': None, 'ma_date': '',
            'ma_period': int(period), 'error': ''}
+    signal_date = _norm_day(signal_date)          # ★ 同上 ✓
     p = int(period)
     try:
         rows = _close_series(index_code)
@@ -371,8 +778,11 @@ def _ma_state_at(signal_date: str, index_code: str, period: int,
     else:
         j = i                                    # 末端 = T-1 ✓
     if j < p:
+        # ⚠️【2026-10-08 修 ✓】文案原写死"不给 **50%** 档" ✗ —— 现在**规则1 也用它** ✗
+        #   ⇒ 规则1 失败时会打出"不给 50%"✗ ⇒ **误导排查** ✗✓ ⇒ 改为中性表述 ✓。
         out['error'] = (f'指数收盘价不足 {p} 根（{"当日及之前" if use_signal_day and j > i else "T-1 之前"}'
-                        f'仅 {j} 根 ✗）⇒ **保守**不给 50% 档 ✓')
+                        f'仅 {j} 根 ✗）⇒ **保守**不给档 ✓'
+                        f'（⚠️ 规则1 与规则2 都要求「收盘 > MA{p}」✓）')
         return out
     window = [c for _, c in rows[j - p:j]]    # ★ 含"末端"在内共 p 根 ✓
     out['close'] = float(rows[j - 1][1])
@@ -381,11 +791,378 @@ def _ma_state_at(signal_date: str, index_code: str, period: int,
     return out
 
 
-# ---------------------------------------------------------------------------
-# ★★【2026-09-28 用户口径 ✓】**当日仓位上限**（只约束"开新仓" ✗加仓）★★
-#   ★ 2026-09-28 用户口径更新 ✓：原「大盘 ADX 硬闸门」**已整体取消** ✗
-#     ⇒ **开新仓的大盘判据只有本规则** ✓（"由仓位上限总控" ✓）
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
+# ★★【2026-11-12 用户要求 ✓】**仓位规则 v2.2**（四档 + 同向 + 低 ADX 需站上 MA）★★
+#   用户原话 ✓（2026-11-12）：
+#     "v2.1：25≤ADX<35 → 100%；35≤ADX<45 → 50%；ADX≥45（趋势末端/恐慌）→ 30%；
+#      ADX<25 → 30%；其他 0%，方向使用dir，连续2日判断，adx和指数均使用相同规则" ✓
+#     → 追加 ✓："指数方向用 dir 两日同向，adx<25 时，收盘>MA20" ✓
+#
+#   官方口径（实现即此）✗→✓：
+#     · 方向（同向向上）= `ADX.dir = 上升` **且** `指数收盘.dir = 上升` ✓
+#       —— 两者**跑同一个状态机**（`utils.stock_adx_state.step`，`dir_mode=two_day` ✓
+#       = 连续两日同向 ✓，没方向沿前一日 ✓），只是**喂的序列不同** ✓
+#       （ADX 喂 adx 序列 / 指数喂 close 序列 ✓）—— 用户："均使用相同规则" ✓；
+#     · 档位 ✓：`25≤ADX<35`⇒100% / `35≤ADX<45`⇒50% / `ADX≥45`⇒30% /
+#       `ADX<25`⇒30%（**且 收盘>MA20** ✓，不满足 ⇒ 0% ✓）/ 其余（含方向不同向）⇒0% ✓；
+#     · 依然是 **T-1 判定**（防前视 ✓，实盘可切 T 日 ✓ —— 与旧口径同一纪律 ✓）。
+#
+#   ⚠️ **旧口径逐字保留** ✗✓：`index_cap_rule_mode` 默认 `legacy` ✓（不配 = 旧行为 ✓）
+#     ⇒ 现有回测/实盘结果**零变化** ✓；置 `v22` 才走本段 ✓（A/B 用 ✓）。
+#   ⚠️ `rule_id` 映射 ✓（板块回退 / 日志只认这三档 ✓）：100%⇒`high` /
+#     50%·30%⇒`low` / 0%⇒`other` ✓ —— 不改既有调用方的语义 ✓。
+#   ⚠️ **trailing_stop 不受影响** ✓（它直接读 `index_cap_high_adx` ✓，不走本函数 ✓）。
+# ═══════════════════════════════════════════════════════════════════════════
+
+DEFAULT_CAP_RULE_MODE = 'legacy'
+#: ★★【2026-11-12 用户要求 ✓】**v2.2 每档独立配置**（阈值 / 方向 / 均线 / 仓位）★★
+#:   · 每档 = `{min, max, dir, ma, ratio}`：ADX 区间 **左闭右开** `[min, max)`；
+#:     `min=None` ⇒ −∞、`max=None` ⇒ +∞ ✓；
+#:   · `dir` ∈ `both_up`（ADX↑ ∧ 指数↑）/ `adx_down_index_up`（ADX↓ ∧ 指数↑）/ `any` ✓；
+#:   · `ma=True` ⇒ 追加「收盘 > MA{index_cap_ma_period}」✓（缺数据 ⇒ 该档不成立 ✓）；
+#:   · **求值顺序 = r1→r5**，**区间命中即占用**：命中但方向/均线不满足 ⇒ **不往下找** ⇒ 落其他档 ✓。
+DEFAULT_V22_TIERS = (
+    # ★★【2026-11-12 用户要求 ✓】**最终只保留三条规则** ✗→✓
+    #   ① 旧规则1（25<ADX<45 ∧ 连续≥2 ∧ 门槛日递增 ∧ dir↑ ∧ ret60/MA10）
+    #   ② 旧规则2（ADX<18 ∧ 连续≥2 ∧ 门槛日递增 ∧ dir↑ ∧ 收盘>MA20）
+    #   ③ r5（ADX↓ ∧ 指数↑ ∧ ADX≥25）
+    #   ⇒ r1~r4 **已删除**（用户 2026-11-12："最终保留三条规则，旧版1，2 + r5"）
+    {'name': 'rule3', 'min': 25.0, 'max': None, 'dir': 'adx_down_index_up',
+     'ma': False, 'ratio': 0.50, 'pos': 'below_ma60'},
+)
+DEFAULT_V22_OTHER = 0.00          #: 其他档（未落入任何一档）✓
+V22_TIER_NAMES = ('r1', 'r2', 'r3', 'r4', 'r5')
+V22_DIR_CHOICES = ('both_up', 'adx_down_index_up', 'any')
+V22_DIR_LABEL = {
+    'both_up': 'ADX↑ ∧ 指数↑',
+    'adx_down_index_up': 'ADX↓ ∧ 指数↑',
+    'any': '不限方向',
+}
+
+
+def resolve_v22_rules(config: Optional[Dict] = None) -> Dict:
+    """**v2.2 每档参数** ✓（阈值 / 方向 / 均线条件 / 仓位 + 其他档 ✓）
+
+    读取键 ✓（每档 5 个 ✓）：
+      · `index_cap_v22_r{n}_min` / `_max`（ADX 区间 ✓ 空 = 无界 ✓）
+      · `index_cap_v22_r{n}_dir`（`both_up` / `adx_down_index_up` / `any` ✓）
+      · `index_cap_v22_r{n}_ma`（`above_ma` / `none` ✓ 空 = 用该档默认 ✓）
+      · `index_cap_v22_r{n}_ratio`（仓位上限 ✓）
+      · `index_cap_v22_other_ratio`（其他档 ✓）
+    ⚠️ 非法（区间反序/相等 ✓、方向拼错 ✓、比例超范围 ✓）⇒ **逐项回落该档默认** ✓ + 告警 ✓。
+    """
+    from utils.backtest_mode import effective
+
+    def _raw(key: str):
+        return effective(key, config, _load_engine_yaml(), default=None)
+
+    def _opt_num(key: str, default):
+        raw = _raw(key)
+        if raw is None or str(raw).strip() == '':
+            return default
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            logger.warning(f'{key}={raw!r} 非法 ⇒ 回落默认 {default} ✓')
+            return default
+
+    tiers = []
+    for d in DEFAULT_V22_TIERS:
+        name = d['name']
+        # ★【2026-11-12 ✓】显示名是「规则3」，配置键沿用 `r5`（面板/白名单一致 ✓）
+        key = 'r5' if name == 'rule3' else name
+        lo = _opt_num(f'index_cap_v22_{key}_min', d['min'])
+        hi = _opt_num(f'index_cap_v22_{key}_max', d['max'])
+        if lo is not None and hi is not None and lo >= hi:
+            logger.warning(f'v2.2 {name} 区间非法（{lo:g} ≥ {hi:g}）⇒ 回落默认 '
+                           f'{d["min"]}/{d["max"]} ✓')
+            lo, hi = d['min'], d['max']
+        dir_raw = str(_raw(f'index_cap_v22_{key}_dir') or '').strip()
+        dir_v = dir_raw or d['dir']
+        if dir_v not in V22_DIR_CHOICES:
+            logger.warning(f'v2.2 {name} 方向 {dir_raw!r} 非法 ⇒ 回落 {d["dir"]} ✓')
+            dir_v = d['dir']
+        ma_raw = str(_raw(f'index_cap_v22_{key}_ma') or '').strip().lower()
+        ma_v = d['ma'] if not ma_raw else ma_raw in ('above_ma', 'above', 'true', '1', 'yes')
+        ratio = _resolve_ratio(config, f'index_cap_v22_{key}_ratio', d['ratio'])
+        # ★【2026-11-12 ✓】位置过滤：`below_ma60`（阶段底部）/ `above_ma60` / `any`
+        pos_raw = str(_raw(f'index_cap_v22_{key}_pos') or '').strip().lower()
+        pos_v = pos_raw or d.get('pos', 'any')
+        if pos_v not in ('any', 'below_ma60', 'above_ma60'):
+            logger.warning(f'v2.2 {name} 位置过滤 {pos_raw!r} 非法 ⇒ 回落 '
+                           f'{d.get("pos", "any")} ✓')
+            pos_v = d.get('pos', 'any')
+        tiers.append({'name': name, 'min': lo, 'max': hi, 'dir': dir_v,
+                      'ma': bool(ma_v), 'ratio': float(ratio), 'pos': pos_v})
+    # ★★【2026-11-12 用户要求 ✓】**旧版两条作为高优先档**（v2.2 之上叠加）★★
+    #   用户原话 ✓："前一版 规则1 改为（45>ADX>25 连续≥2天、门槛日递增、dir↑、
+    #     （ret60>-5% 或 收上MA10））" ✓；并"增加 r5 + 新版的三个规则" ✓
+    #   ⇒ 求值优先级：**旧规则1 → 旧规则2 → r1 → r2 → r3 → r4 → r5 → 其他** ✓
+    #   ⚠️ 默认：`legacy_high_adx`=25 / `legacy_high_adx_upper`=45 / 仓位 100%；
+    #     `legacy_low_adx`=18 / 仓位 70% ✓（可按面板改 ✓）
+    def _num(key, default):
+        raw = _raw(key)
+        if raw is None or str(raw).strip() == '':
+            return float(default)
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            logger.warning(f'{key}={raw!r} 非法 ⇒ 回落 {default} ✓')
+            return float(default)
+
+    def _int(key, default, lo_v=1, hi_v=60):
+        v = _num(key, default)
+        return int(min(max(v, lo_v), hi_v))
+
+    def _flag(key, default=True):
+        v = _raw(key)
+        if v is None or str(v).strip() == '':
+            return bool(default)
+        if isinstance(v, bool):
+            return v                                   # ★ False 不能被 `or` 吞掉 ✗
+        return str(v).strip().lower() not in ('0', 'false', 'no', 'off')
+
+    # ★★【2026-11-12 用户要求 ✓】**三条规则逐条开关**（默认全开 ✓；供回测 A/B）★★
+    #   用户原话 ✓："现在有三条放行规则，我希望前端可以逐条选择是否启用，以便回测比较" ✓
+    #   · `index_cap_rule1_enabled` / `_rule2_enabled` / `_rule3_enabled`
+    #     （`true` = 启用 ✓ **默认** ✓；`false` = 停用 ✓）
+    #   · 停用 ⇒ 该条**直接跳过** ✓（不占档、不拦后续规则 ✓）⇒ 落到下一条 或 "其他档" ✓
+    rule1_on = _flag('index_cap_rule1_enabled', True)
+    rule2_on = _flag('index_cap_rule2_enabled', True)
+    rule3_on = _flag('index_cap_rule3_enabled', True)
+    legacy = {                                    # ★ 规则1/2（开关见上 ✓）
+        'high_enabled': rule1_on,
+        'low_enabled': rule2_on,
+        'high_adx': _num('index_cap_high_adx', 25.0),
+        'high_adx_upper': _num('index_cap_high_adx_upper', 45.0),
+        'high_ratio': _resolve_ratio(config, 'index_cap_high_ratio', 1.0),
+        'high_min_days': _int('index_cap_high_min_days', 2),
+        'low_adx': _num('index_cap_low_adx', 18.0),
+        'low_ratio': _resolve_ratio(config, 'index_cap_low_ratio', 0.7),
+        'low_min_days': _int('index_cap_low_min_days', 2),
+        'low_require_above_ma': _flag('index_cap_low_require_above_ma'),
+        'ret60_floor': _num('index_cap_ret60_floor', -0.05),
+        'ret60_ma_period': _int('index_cap_ret60_ma_period', 10, 2, 250),
+    }
+    return {
+        'tiers': tiers,
+        'legacy': legacy,
+        'rule3_enabled': rule3_on,
+        'other_ratio': _resolve_ratio(config, 'index_cap_v22_other_ratio',
+                                      DEFAULT_V22_OTHER),
+        'ma_period': resolve_cap_ma_period(config),
+    }
+
+
+def _close_dir_series(index_code: str, dir_mode: str) -> Tuple[List[str], Dict[str, str]]:
+    """指数**收盘价序列的方向** ✓ `(日期升序, {日期: dir})` ✓（带指纹缓存 ✓）
+
+    ★ 关键 ✗✓：与 `_series`（ADX 方向）**调同一个 `step()`** ✓ —— 用户 2026-11-12：
+      "adx 和指数均使用相同规则" ✓ ⇒ 两处口径**不可能漂移** ✓，差别只在**喂的数值** ✓
+      （这里喂 `close` ⇒ `dir` = **连续两日收涨/收跌** ✓）。
+    """
+    key = (index_code, dir_mode)
+    sig = _signature(index_code)
+    hit = _CLOSE_DIR_CACHE.get(key)
+    if hit and hit.get('sig') == sig:
+        return hit['dates'], hit['dirs']
+    from utils.stock_adx_state import step as _step
+    states: Dict[str, str] = {}
+    st = None
+    for d, c in _close_series(index_code):
+        st = _step(st, c, dir_mode=dir_mode)     # ★ 与 ADX 同一个状态机 ✓
+        states[d] = str(st.dir or '')
+    dates = sorted(states)
+    _CLOSE_DIR_CACHE[key] = {'sig': sig, 'dates': dates, 'dirs': states}
+    return dates, states
+
+
+def _close_dir_at(state_date: str, index_code: str, dir_mode: str) -> str:
+    """取**判档那一根**（= ADX 用的同一根 ✓）的指数收盘方向 ✓；缺数据 ⇒ `''` ✓"""
+    try:
+        _, dirs = _close_dir_series(index_code, dir_mode)
+    except Exception as e:
+        logger.debug(f'指数收盘方向读取失败（按"非上升"保守处理 ✓）: {e}')
+        return ''
+    return str(dirs.get(str(state_date or ''), '') or '')
+
+
+def _index_position_cap_v22(signal_date, config: Optional[Dict] = None,
+                            index_code: Optional[str] = None,
+                            dir_mode: Optional[str] = None) -> Dict:
+    """**v2.2 仓位上限** ✓（每档独立配置：ADX 区间 / 方向 / 均线 / 仓位 ✓）
+
+    求值 ✓：**旧规则1 → 旧规则2 → r5**（见上）；r5 按区间/方向匹配：
+      · 方向满足（按该档 `dir` ✓）+ 均线满足（若该档要求 ✓）⇒ 给该档仓位 ✓；
+      · **命中但不满足 ⇒ 不再往下找** ⇒ 落**其他档** ✓（结果可预测 ✓、不会"串档"✓）。
+    另外 ✓：`ADX` 无值 / 缺数据 ⇒ 其他档 ✓；方向未定义 ⇒ 按不满足处理 ✓。
+    """
+    from utils.stock_adx_state import DIR_UP, DIR_DOWN
+    code = str(index_code or resolve_index_adx_code(config))
+    dm = str(dir_mode or resolve_index_adx_dir_mode(config))
+    r = resolve_v22_rules(config)
+    sd = str(signal_date or '').replace('-', '')[:8]
+    use_today = resolve_cap_use_signal_day(config)
+    other = float(r['other_ratio'])
+    out = {'cap': other, 'rule': '', 'rule_id': 'other', 'mode': 'v22',
+           'adx': None, 'dir': '', 'band': '', 'state_date': '',
+           'signal_date': sd, 'index_code': code, 'error': '',
+           'use_signal_day': bool(use_today),
+           'dir_index': '', 'dir_ok': None, 'v22_tier': '',
+           'ma_period': int(r['ma_period']), 'close': None, 'ma': None,
+           'ma60': None, 'close_ma60': None}
+    if len(sd) != 8:
+        out['rule'] = '无有效信号日期 ⇒ 兜底 0% ✓'
+        return out
+    st = _state_at(sd, code, dm, use_signal_day=use_today)
+    out.update({k: st[k] for k in ('adx', 'dir', 'band', 'state_date')})
+    if st['error']:
+        out['error'] = st['error']
+        out['rule'] = f'{st["error"]} ⇒ 兜底 {other:.0%} ✓'
+        return out
+    a = st['adx']
+    if a is None:
+        out['rule'] = f'大盘 ADX 预热不足 ⇒ 兜底 {other:.0%} ✓'
+        return out
+    a = float(a)
+    bar = str(st['state_date'] or '')
+    d_adx = str(st['dir'] or '')
+    d_idx = _close_dir_at(bar, code, dm)
+    out['dir_index'] = d_idx
+    ma_p = int(r['ma_period'])
+    lg = r.get('legacy') or {}
+
+    # ══════════════════════════════════════════════════════════════════════
+    # ★★【2026-11-12 用户要求 ✓】**旧规则1 / 旧规则2（高优先）** ✗→✓
+    #   旧规则1 ✓：`low < ADX < upper` ∧ 连续 ≥N 天 ∧ 门槛日递增 ∧ `dir=上升`
+    #     ∧（`ret60 > floor` 或 `收盘 > MA10`）⇒ high_ratio（默认 100%）
+    #     ⚠️ ADX 上限（默认 45）是**用户新加** ✓ ⇒ ≥45 时不再按旧规则1 满仓 ✓
+    #   旧规则2 ✓：`ADX < low` ∧ 连续 ≥N 天 ∧ 门槛日递增 ∧ `dir=上升`
+    #     ∧（可选）`收盘 > MA{ma_p}` ⇒ low_ratio（默认 70%）
+    # ══════════════════════════════════════════════════════════════════════
+    if lg:
+        _hi, _hi_up = float(lg['high_adx']), float(lg['high_adx_upper'])
+        if bool(lg.get('high_enabled', True)) and _hi < a < _hi_up:
+            _streak, _step_up = _above_stats_at(sd, code, dm, _hi,
+                                                use_signal_day=use_today)
+            _ok = (int(_streak or 0) >= int(lg['high_min_days'])
+                   and (int(_streak or 0) > int(lg['high_min_days']) or bool(_step_up)))
+            if _ok and d_adx == DIR_UP:
+                _rt = _ret_at(code, bar, 60)
+                _ma10 = _ma_state_at(bar, code, int(lg['ret60_ma_period']),
+                                     use_signal_day=True)
+                _ret_ok = _rt is not None and float(_rt) > float(lg['ret60_floor'])
+                _ma_ok = (_ma10.get('close') is not None and _ma10.get('ma') is not None
+                          and float(_ma10['close']) > float(_ma10['ma']))
+                if _ret_ok or _ma_ok:
+                    cap = float(lg['high_ratio'])
+                    out.update(cap=cap, v22_tier='rule1', dir_ok=True,
+                               rule_id='high' if cap >= 0.999 else ('low' if cap > 0 else 'other'),
+                               rule=(f'**规则1**：{_hi:g}<ADX={a:.2f}<{_hi_up:g} ✓'
+                                     f' ∧ 连续{int(_streak)}天(门槛日递增 ✓）'
+                                     f' ∧ dir=上升 ✓ ∧ '
+                                     + (f'ret60={float(_rt):+.1%} ✓' if _ret_ok
+                                        else f'收上 MA{int(lg["ret60_ma_period"])} ✓')
+                                     + f' ⇒ **仓位上限 {cap:.0%}** ✓'))
+                    return out
+        _lo = float(lg['low_adx'])
+        if bool(lg.get('low_enabled', True)) and a < _lo:
+            _streak2, _step2 = _below_stats_at(sd, code, dm, _lo,
+                                               use_signal_day=use_today)
+            _ok2 = (int(_streak2 or 0) >= int(lg['low_min_days'])
+                    and (int(_streak2 or 0) > int(lg['low_min_days']) or bool(_step2)))
+            if _ok2 and d_adx == DIR_UP:
+                _ma20 = _ma_state_at(bar, code, ma_p, use_signal_day=True)
+                _c20, _m20 = _ma20.get('close'), _ma20.get('ma')
+                _ma_ok2 = (not lg['low_require_above_ma']) or (
+                    _c20 is not None and _m20 is not None and float(_c20) > float(_m20))
+                if _ma_ok2:
+                    cap = float(lg['low_ratio'])
+                    out.update(cap=cap, v22_tier='rule2', dir_ok=True,
+                               rule_id='high' if cap >= 0.999 else ('low' if cap > 0 else 'other'),
+                               rule=(f'**规则2**：ADX={a:.2f}<{_lo:g} ✓'
+                                     f' ∧ 连续{int(_streak2)}天(门槛日递增 ✓） ∧ dir=上升 ✓'
+                                     + (f' ∧ 收盘>MA{ma_p} ✓' if lg['low_require_above_ma'] else '')
+                                     + f' ⇒ **仓位上限 {cap:.0%}** ✓'))
+                    return out
+
+    def _dir_ok(mode: str) -> bool:
+        if mode == 'both_up':
+            return d_adx == DIR_UP and d_idx == DIR_UP
+        if mode == 'adx_down_index_up':
+            return d_adx == DIR_DOWN and d_idx == DIR_UP
+        return True                                   # any ✓
+
+    def _rng(t: Dict) -> str:
+        lo = '−∞' if t['min'] is None else f'{t["min"]:g}'
+        hi = '+∞' if t['max'] is None else f'{t["max"]:g}'
+        return f'[{lo}, {hi})'
+
+    _tried = []                                    # 区间命中但条件不满足的档（归因用 ✓）
+    for t in r['tiers']:
+        # ★【2026-11-12 ✓】逐条开关：规则3 停用 ⇒ 跳过（不占档 ✓ 落其他档 ✓）
+        if str(t['name']) == 'rule3' and not bool(r.get('rule3_enabled', True)):
+            _tried.append(f'{t["name"]}（已停用 ✗）')
+            continue
+        if t['min'] is not None and a < float(t['min']):
+            continue
+        if t['max'] is not None and a >= float(t['max']):
+            continue
+        # ★ **区间命中** ⇒ 再判方向 / 均线；**不满足则继续看下一档** ✓
+        #   （这样 r1~r3 的"双升段"与 r5 的"转跌段"才能各自生效 ✓；
+        #    ⚠️ 若你把多个档的区间设成重叠 ⇒ **顺序靠前者优先** ✓）
+        if not _dir_ok(str(t['dir'])):
+            _tried.append(f'{t["name"]}（方向不符：需 '
+                          f'{V22_DIR_LABEL.get(str(t["dir"]), t["dir"])}，'
+                          f'实际 ADX={d_adx or "未定"} / 指数={d_idx or "未定"}）')
+            continue
+        # ★【2026-11-12 用户要求 ✓】**位置过滤：阶段底部（收盘 < MA60）**
+        #   用户原话 ✓："规则3可能是阶段底部，adx转向，指数开始回升" ✓
+        #   实测 ✓：规则3 的 49 天里，收盘<MA60 的 18 天 5 日均值 +1.30%，
+        #     收盘>MA60 的 28 天只有 +0.18%（顶部减速段）⇒ 只做底部 ✓
+        _pos = str(t.get('pos') or 'any')
+        if _pos != 'any':
+            _ms60 = _ma_state_at(bar, code, 60, use_signal_day=True)
+            _c60, _m60 = _ms60.get('close'), _ms60.get('ma')
+            if _c60 is None or _m60 is None:
+                _tried.append(f'{t["name"]}（MA60 数据不足 ✗）')
+                continue
+            out['ma60'] = float(_m60)
+            out['close_ma60'] = float(_c60)
+            _ok_pos = (float(_c60) < float(_m60)) if _pos == 'below_ma60' \
+                else (float(_c60) > float(_m60))
+            if not _ok_pos:
+                _tried.append(f'{t["name"]}（位置不符：收盘 {float(_c60):.2f} '
+                              f'{">" if _pos == "below_ma60" else "<"} '
+                              f'MA60 {float(_m60):.2f}）')
+                continue
+        if t['ma']:
+            ms = _ma_state_at(bar, code, ma_p, use_signal_day=True)
+            c, m = ms.get('close'), ms.get('ma')
+            out['close'], out['ma'] = c, m
+            if c is None or m is None:
+                _tried.append(f'{t["name"]}（MA{ma_p} 数据不足）')
+                continue
+            if float(c) <= float(m):
+                _tried.append(f'{t["name"]}（收盘 {float(c):.2f} ≤ '
+                              f'MA{ma_p} {float(m):.2f}）')
+                continue
+        cap = float(t['ratio'])
+        out['cap'] = cap
+        out['v22_tier'] = str(t['name'])
+        out['dir_ok'] = True
+        out['rule_id'] = 'high' if cap >= 0.999 else ('low' if cap > 0 else 'other')
+        _ma_txt = f' ∧ 收盘>MA{ma_p} ✓' if t['ma'] else ''
+        out['rule'] = (f'v2.2 {t["name"]}：ADX={a:.2f} ∈ {_rng(t)} ✓'
+                       f' ∧ 方向={V22_DIR_LABEL.get(str(t["dir"]), t["dir"])} ✓'
+                       f'{_ma_txt} ⇒ **仓位上限 {cap:.0%}** ✓')
+        return out
+    out['dir_ok'] = False
+    _why = ('；'.join(_tried) if _tried else '没有任何档的 ADX 区间覆盖本值')
+    out['rule'] = (f'v2.2：ADX={a:.2f} 未落入任何**完整满足**的档 ✗（{_why}）'
+                   f' ⇒ 兜底 {other:.0%} ✓')
+    return out
+
 
 def is_index_position_cap_enabled(config: Optional[Dict] = None) -> bool:
     """仓位上限是否启用 ✓（默认**关** ✗；`adx` 模式预设 **开** ✓；可单键覆盖 ✓）"""
@@ -422,6 +1199,28 @@ def resolve_cap_low_require_above_ma(config: Optional[Dict] = None) -> bool:
                          DEFAULT_CAP_LOW_REQUIRE_ABOVE_MA)
 
 
+def resolve_cap_high_allow_bull(config: Optional[Dict] = None) -> bool:
+    """★★【2026-10-09 用户要求 ✓（REQ-2026-011）】规则1 是否**接受「多头」**替代 `dir=上升`** ✗→✓ ★★
+
+    用户原话 ✓（①）："我希望**重新定义规则一**的条件 … **3、dir上升或多头**" ✓
+    用户原话 ✓（②，**追问后明确**）："**确定就是数据库中的 `trend_direction`（`+DI > −DI`）**" ✓
+    用户原话 ✓（③）："**留开关，并在前端可以设置**" ✓
+
+    ⇒ 默认 **`True`** ✓（= 用户要的"重定义" ✓）；
+      置 `False` ⇒ **逐字旧行为** ✓（规则1 **只认 `dir=上升`** ✓）—— 供 **A/B 对比 / 一键回退** ✓。
+
+    ⚠️ **只作用于规则1** ✗✓（规则2 / 兜底 / 兜底⇒板块回退 **一律不受影响** ✗✓，
+      用户 2026-10-09："**不改规则2，也不改兜底回退规则2的条件**" ✓）。
+    """
+    return _resolve_bool(config, 'index_cap_high_allow_bull',
+                         DEFAULT_CAP_HIGH_ALLOW_BULL)
+
+
+# ★【2026-10-08 用户口径 ✓】**规则1 的 MA 开关已整体删除** ✗✓（不留半开档 ✗）
+#   （用户当日先加"收盘 > MA20"✓、随即要求"**去除 >ma20**"✓ ⇒ 该键从白名单 / yaml /
+#    界面 / 判定里**一并清掉** ✓ —— 与硬闸门取消时同一处理方式 ✓，
+#    避免出现"留了函数和键、却没人读"的僵尸配置 ✗✓。）
+
 # ---------------------------------------------------------------------------
 # ★★【2026-10-05 用户要求 ✓】**板块回退**（全A 不放行 ⇒ 看科创板 / 创业板）★★
 #   用户原话 ✓："全a指数adx放行或部分放行（规则1，规则2）时，**全部股票可以买入**；
@@ -451,26 +1250,224 @@ BOARD_CHINEXT = 'chinext'      # 创业板 ✓
 #: 代码前缀 ✓（科创板 688/689 ✓；创业板 300/301 ✓）
 STAR_PREFIXES = ('688', '689')
 CHINEXT_PREFIXES = ('300', '301')
-#: ★ 默认**开** ✓（用户 2026-10-05 要求 ✓）；置 `false` ⇒ **旧行为** ✓（全A 兜底 ⇒ 全拒 ✓，A/B 用 ✓）
-DEFAULT_BOARD_FALLBACK = True
+#: ★【2026-11-12 用户要求 ✓】**板块回退已整体删除** ✗✓（不再是开关 ✓）。
 #: 板块指数代码 ✓（默认即 2026-10-05 已初始化的两个 ✓）
 DEFAULT_STAR_INDEX_CODE = '000688.SH'        # 科创50 ✓
 DEFAULT_CHINEXT_INDEX_CODE = '399006.SZ'     # 创业板指 ✓
 
 
-def is_board_fallback_enabled(config: Optional[Dict] = None) -> bool:
-    """★★【2026-10-05 用户要求 ✓】全A 兜底时是否**按板块指数部分放行** ✗→✓ ★★
+#: ★★【2026-10-10 用户要求 ✓】**板块回退新增「板块拥挤度分位 < 本值」条件** ✗→✓ ★★
+#:   用户原话 ✓："新增拥挤度应用点：判定**板块回退**时，增加**板块拥挤度 < 90%** 的条件" ✓
+#:   · 取数 ✓：该板块自己的 `market_index_adx.crowding_pct` ✓
+#:     （由 `utils/sector_crowding.py` 维护 ✓，口径 = 板块20日涨幅 − 全A20日涨幅 ✔ 的
+#:      **T 之前 500 日无前视分位** ✓）；
+#: ★★【2026-10-10 用户要求 ✓】**板块拥挤度「卖出 / 停买」两条阈值** ✗→✓ ★★
+#:   用户原话 ✓："**某板块拥挤度>99时，卖出对应板块标的。某板块拥挤度>96时，
+#:     停止买入对应板块标的。实盘在信号中处理。**" ✓
+#:   · 口径 ✓：拥挤度 = `market_index_adx.crowding_pct`（分位 **0~100** ✓，
+#:     由 `utils/sector_crowding.py` 维护 ✓，= 板块20日涨幅 − 全A20日涨幅 的
+#:     **T 之前 500 日无前视分位** ✓）；
+#:   · ★ **取「判档那一根」** ✗✓（`state_date` ✓）—— 与 ADX / MA / DI / 板块回退
+#:     **同一根铁律** ✓ ⇒ 不可能出现"档位按 T-1 ✓、拥挤度按别的天 ✗"的口径分裂 ✓；
+#:     回测 = **T-1** ✓（`backtest_gate_config()` 硬钉 ✓）；实盘 = **T** ✓（盘后 ✓）；
+#:   · ★ **严格大于** ✗✓（用户原话是 ">" ✓）：`96.0` ⇒ **可买** ✓、`96.01` ⇒ **停买** ✗；
+#:     `99.0` ⇒ **不卖** ✓、`99.01` ⇒ **卖** ✗（分位已四舍五入到 2 位 ✓ ⇒ 边界可达 ✓）；
+#:   · ⚠️ **缺数据 ⇒ 不触发** ✗✓（**不改变默认行为** ✓）—— 即"算不出拥挤度"✗ 时
+#:     **既不停买、也不卖** ✓。⚠️ 这与"板块回退缺数据 ⇒ 不放行"**刻意不同** ✗✓：
+#:     那条是**额外放行**的许可 ✓ ⇒ 必须保守（宁可不放行 ✓）；
+#:     本条是**额外禁止**的义务 ✗ ⇒ 必须克制（不能凭"没数据"✗ 就停买/砍仓 ✓）。
+#:   · ⚠️ **只作用于科创板 / 创业板** ✓（只有这两个板块有拥挤度 ✓；其余票**不适用** ✓）；
+#:   · ★ `<= 0` ⇒ **关闭该条** ✓（= 2026-10-10 之前的行为 ✓，供 **A/B 对比** ✓）。
+DEFAULT_CROWDING_STOP_BUY_PCT = 96.0
+DEFAULT_CROWDING_SELL_PCT = 99.0
 
-    默认 **开** ✓（用户要的口径 ✓）；置 `false` ⇒ **旧行为** ✓（全A 兜底 ⇒ 全部不买 ✓）——
-    供 **A/B 对比** ✓。
+#: 卖出原因类型 ✓（回测落库 `backtest_trade.sell_type` ✓ / 实盘 signals `sell_type` ✓
+#: —— 与 `add_stop_rule.SELL_TYPE_ADD_STOP` 同惯例 ✓：**留痕可辨** ✓，
+#: 一眼看出"是拥挤度卖出"✗✓ 而不是 `stop_loss` / `strategy_sell` 混淆 ✓）
+SELL_TYPE_BOARD_CROWDING = 'board_crowding'
 
-    ⚠️【2026-10-05 口径二次调整 ✓】用户先要"去除"✗、旋即改为"**保留 + 调整**"✓：
-      **"当科创板和创业板同时放行时，判定为整体不放行"** ✓
-      ⇒ 该细则实现于 `board_release_cap()` ✓（逐票 ✓）与 `any_board_release()` ✓（日级 ✓）
-         —— **不改本开关** ✗✓（开关仍只管"要不要看板块" ✓）。
+
+def _board_crowding_at(board: str, state_date: str,
+                       config: Optional[Dict] = None) -> Dict:
+    """取该板块在 **`state_date`（= 判档那一根 ✓）** 的拥挤度 ✓
+
+    ⚠️ **只查该日** ✗✓（`utils.sector_crowding.crowding_pct_on` ✓ 的实现口径 ✓）：
+      不回退到更早 ✗、也不看未来 ✗（`state_date` 本就是"有数据的最后一个交易日"✓）。
+    ⚠️ 本函数**绝不抛** ✗✓（在逐票逐日热路径上 ✓）；取不到 ⇒ `error` 非空 ⇒ 调用方保守 ✓。
+    ⚠️ 测试可在 `utils.sector_crowding` 上替换 `crowding_pct_on` 注入 ✓（本处**延迟导入** ✓）。
     """
-    return _resolve_bool(config, 'index_cap_board_fallback',
-                         DEFAULT_BOARD_FALLBACK)
+    try:
+        from utils.sector_crowding import crowding_pct_on
+        return crowding_pct_on(board, state_date, config) or {}
+    except Exception as e:
+        return {'error': f'拥挤度读取失败 ✗({e})'}
+
+
+def _resolve_crowding_threshold(key: str, default_value: float,
+                                config: Optional[Dict] = None) -> Optional[float]:
+    """读一条**拥挤度阈值** ✓（`<= 0` / 非数值 ⇒ **`None` = 关闭该条** ✓）
+
+    ⚠️ **非法值回退默认** ✗✓（**不关条件** ✓）：写错不该把风控**静默关掉**✗
+      —— 那是最危险的一种"配置事故"✗✓。
+    """
+    from utils.backtest_mode import effective
+    raw = effective(key, config, _load_engine_yaml(), default=default_value)
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(f'{key}={raw!r} 非法 ⇒ 回落默认 {default_value:g} ✓')
+        return default_value
+    if not math.isfinite(v) or v <= 0:
+        return None                                  # ★ 关条件 ✓（旧行为 ✓ / A/B ✓）
+    return v
+
+
+def resolve_crowding_stop_buy_pct(config: Optional[Dict] = None
+                                  ) -> Optional[float]:
+    """拥挤度**停买线** ✓（默认 **96** ✓；`None` ⇒ 关闭 ✓）"""
+    return _resolve_crowding_threshold('board_crowding_stop_buy_pct',
+                                       DEFAULT_CROWDING_STOP_BUY_PCT, config)
+
+
+def resolve_crowding_sell_pct(config: Optional[Dict] = None
+                              ) -> Optional[float]:
+    """拥挤度**卖出线** ✓（默认 **99** ✓；`None` ⇒ 关闭 ✓）"""
+    return _resolve_crowding_threshold('board_crowding_sell_pct',
+                                       DEFAULT_CROWDING_SELL_PCT, config)
+
+
+def board_crowding_state(stock_code: str, signal_date: str,
+                         config: Optional[Dict] = None) -> Dict:
+    """★★【2026-10-10 用户要求 ✓】**回测与实盘共用的唯一取数口** ✗→✓ ★★
+
+    取该票所属板块在「**判档那一根**」的拥挤度分位 ✓。
+
+    ⚠️ **非双创票 / 缺数据 ⇒ `crowding_pct=None` 且 `error` 非空** ✗✓
+      ⇒ 调用方**一律不触发**（买不停、卖不卖 ✓ —— 见上方默认值注释的取向说明 ✓）。
+    ⚠️ 本函数**绝不抛** ✗✓（在逐票逐日的卖出/买入热路径上 ✓）。
+    ⚠️ 取"判档那一根"复用 `_board_index_cap()` ✓ ⇒ 与板块回退**逐字同源** ✓
+      （`_series()` 有指纹缓存 ✓ ⇒ 逐日逐票调用**不会**拖慢回测 ✓）。
+
+    Returns:
+        `{'board','board_name','index_code','state_date','crowding_pct',
+           'crowding_pct_n','error'}` ✓
+    """
+    out = {'board': '', 'board_name': '', 'index_code': '', 'state_date': '',
+           'crowding_pct': None, 'crowding_pct_n': None, 'error': ''}
+    board = classify_board(stock_code)
+    if not board:
+        out['error'] = '非科创板/创业板票 ✗ ⇒ 拥挤度规则不适用 ✓'
+        return out
+    out['board'] = board
+    out['board_name'] = '科创板' if board == BOARD_STAR else '创业板'
+    try:
+        out['index_code'] = resolve_board_index_code(board, config)
+        # ★【2026-11-12 ✓】板块回退已删 ⇒ 判读行改为**直接取该板块指数的 T-1 状态** ✓
+        #   （与旧路径 `_board_index_cap → index_position_cap` 取的是**同一根** ✓：
+        #    同一个 `_state_at` + `_index_of` 口径 ✓，只是不再算档位 ✓）
+        _st = _state_at(signal_date, out['index_code'],
+                        resolve_index_adx_dir_mode(config),
+                        use_signal_day=resolve_cap_use_signal_day(config))
+        out['state_date'] = str(_st.get('state_date') or '')
+        if not out['state_date']:
+            out['error'] = (f"板块指数({out['index_code']})**无可用判读行** ✗"
+                            f"（{_st.get('error') or '未取到 ✓'}）")
+            return out
+        row = _board_crowding_at(board, out['state_date'], config)
+        out['crowding_pct'] = row.get('crowding_pct')
+        out['crowding_pct_n'] = row.get('crowding_pct_n')
+        if out['crowding_pct'] is None:
+            out['error'] = (row.get('error')
+                            or '拥挤度分位不可得 ✗（未回填 / 样本不足 60 日 ✓）')
+    except Exception as e:                                     # 热路径 ⇒ 绝不抛 ✗✓
+        out['error'] = f'拥挤度取数异常 ✗({e})'
+    return out
+
+
+def format_board_crowding_result(res: Dict) -> str:
+    """一行文案 ✓（**通过也要留痕** ✗✓ —— 否则"为什么没买/没卖"✗ 只能靠猜 ✓）"""
+    r = res or {}
+    tag = r.get('action') or ''
+    return (f"[拥挤度·{tag}] {r.get('board_name') or '（非双创）'} "
+            f"判定价={r.get('state_date') or '—'} "
+            f"分位={_fmt_pct(r.get('crowding_pct'))} "
+            f"样本={r.get('crowding_pct_n') if r.get('crowding_pct_n') is not None else '—'} "
+            f"阈值={_fmt_pct(r.get('threshold'))} ⇒ {r.get('reason') or ''}")
+
+
+def _fmt_pct(v) -> str:
+    try:
+        return f'{float(v):.2f}%'
+    except (TypeError, ValueError):
+        return '—'
+
+
+def _board_crowding_gate(stock_code: str, signal_date: str,
+                         threshold: Optional[float], hit_key: str,
+                         action: str, verdict: str,
+                         config: Optional[Dict] = None) -> Dict:
+    """两条规则**共用的判定核** ✓（**只有结论字段名不同** ✗✓ ⇒ 口径不可能漂移 ✓）"""
+    out = {'blocked': False, 'sell': False, 'action': action, 'board': '',
+           'board_name': '', 'index_code': '', 'state_date': '',
+           'crowding_pct': None, 'crowding_pct_n': None,
+           'threshold': threshold, 'error': '', 'reason': ''}
+    if threshold is None:
+        out['reason'] = '条件=**关** ✓（阈值 ≤ 0 ✓ ⇒ 2026-10-10 之前的旧行为 ✓）'
+        return out
+    st = board_crowding_state(stock_code, signal_date, config)
+    for k in ('board', 'board_name', 'index_code', 'state_date',
+              'crowding_pct', 'crowding_pct_n', 'error'):
+        out[k] = st.get(k)
+    if st.get('crowding_pct') is None:
+        out['reason'] = (f"{st.get('error') or '拥挤度不可得 ✗'}"
+                         f" ⇒ **不触发**{action} ✓（缺数据不改变默认行为 ✓）")
+        return out
+    if float(st['crowding_pct']) > float(threshold):
+        out[hit_key] = True
+        out['reason'] = (f"{out['board_name']}拥挤度分位 "
+                         f"{float(st['crowding_pct']):.2f}% **>** {float(threshold):g}% "
+                         f"⇒ **{verdict}** ✓"
+                         f"（判定价={st['state_date']} ✓ 样本={st['crowding_pct_n']} ✓）")
+    else:
+        out['reason'] = (f"{out['board_name']}拥挤度分位 "
+                         f"{float(st['crowding_pct']):.2f}% ≤ {float(threshold):g}% "
+                         f"⇒ 不{action} ✓（判定价={st['state_date']} ✓）")
+    return out
+
+
+def board_crowding_stop_buy(stock_code: str, signal_date: str,
+                            config: Optional[Dict] = None) -> Dict:
+    """★★【2026-10-10 用户要求 ✓】**拥挤度 > 停买线（默认 96%）⇒ 停止买入该板块标的** ★★
+
+    用户原话 ✓："某板块拥挤度 **>96** 时，**停止买入**对应板块标的" ✓
+    ⇒ 用途 ✓：**回测（普通 + 自适应）与实盘信号**的买入闸门 ✓（**首仓 + 加仓都拦** ✗✓）。
+
+    Returns:
+        `{'blocked','board','board_name','index_code','state_date','crowding_pct',
+           'crowding_pct_n','threshold','error','reason'}` ✓
+    """
+    return _board_crowding_gate(stock_code, signal_date,
+                                resolve_crowding_stop_buy_pct(config),
+                                'blocked', '停买', '停止买入该板块标的', config)
+
+
+def board_crowding_should_sell(stock_code: str, signal_date: str,
+                               config: Optional[Dict] = None) -> Dict:
+    """★★【2026-10-10 用户要求 ✓】**拥挤度 > 卖出线（默认 99%）⇒ 卖出该板块持仓** ★★
+
+    用户原话 ✓："某板块拥挤度 **>99** 时，**卖出**对应板块标的" ✓
+    ⇒ 用途 ✓：**回测卖出判定**与**实盘卖出信号** ✓。
+
+    ⚠️ 时点 ✓：`signal_date` 传**信号日 T** ✓（回测由 `backtest_gate_config()` 钉成
+      **T-1** ✓，与"止盈止损用 T-1 收盘判定、T 日开盘成交"**同一根** ✓）。
+
+    Returns:
+        `{'sell','board','board_name','index_code','state_date','crowding_pct',
+           'crowding_pct_n','threshold','error','reason'}` ✓
+    """
+    return _board_crowding_gate(stock_code, signal_date,
+                                resolve_crowding_sell_pct(config),
+                                'sell', '卖出', '卖出该板块持仓', config)
 
 
 def classify_board(stock_code: str) -> str:
@@ -510,119 +1507,6 @@ def resolve_board_index_code(board: str, config: Optional[Dict] = None) -> str:
     return str(raw).strip() if raw else default
 
 
-def _board_index_cap(board: str, signal_date: str,
-                     config: Optional[Dict] = None) -> Dict:
-    """**该板块指数的档位** ✓（复用同一个 `index_position_cap()` ✓ —— 只换指数代码 ✓）"""
-    code = resolve_board_index_code(board, config)
-    out = {'board': board, 'index_code': code, 'cap': 0.0, 'rule': '',
-           'adx': None, 'dir': '', 'error': '', 'rule_id': 'other'}
-    cfg = dict(config or {})
-    cfg['index_adx_code'] = code                     # ★ 只换指数 ✓，算法/阈值全不动 ✓
-    try:
-        st = index_position_cap(signal_date, cfg)
-        out.update(cap=float(st.get('cap') or 0.0), rule=st.get('rule') or '',
-                   adx=st.get('adx'), dir=st.get('dir') or '',
-                   error=st.get('error') or '',
-                   rule_id=st.get('rule_id') or 'other')     # ★ 结构化档位 ✓
-    except Exception as e:                           # 取数异常 ⇒ **不放行** ✓（保守 ✓）
-        out['error'] = f'板块指数({code})判读异常 ✗({e})'
-    return out
-
-
-def board_release_cap(signal_date: str, stock_code: str,
-                      config: Optional[Dict] = None) -> Dict:
-    """★ 全A 兜底时，**该票**能否按板块指数"**部分放行**" ✓
-
-    Returns:
-        `{'board','board_name','index_code','released','cap','rule','adx','dir','error'}` ✓
-        `released=True` ⇒ `cap` = **规则2 的比例**（`index_cap_low_ratio` ✓ = 部分放行 ✓）
-    """
-    out = {'board': '', 'board_name': '', 'index_code': '', 'released': False,
-           'cap': 0.0, 'rule': '', 'adx': None, 'dir': '', 'error': ''}
-    board = classify_board(stock_code)
-    if not board:                                    # 非双创 ⇒ 兜底下**不放行** ✓
-        out['error'] = '非科创板/创业板票 ✗ ⇒ 全A 兜底时不再放行 ✓'
-        return out
-    out['board'] = board
-    out['board_name'] = '科创板' if board == BOARD_STAR else '创业板'
-    st = _board_index_cap(board, signal_date, config)
-    out.update(index_code=st['index_code'], rule=st['rule'], adx=st['adx'],
-               dir=st['dir'], rule_id=st.get('rule_id') or 'other')
-    # ★★【2026-10-05 用户口径 ✓】**放行 = 规则1 或 规则2** ✗✓（**按档位判** ✗✓，
-    #   **不看比例大小** ✗ —— 即"规则2 放行但比例配成 0"✗ 也能被**正确识别** ✓）
-    if out['rule_id'] not in ('high', 'low'):
-        # ★ 归因要**带板块指数自己的判据原文** ✗→✓（否则只看到"也未放行"✗，
-        #   查不出是"落在 18~25 ✓"还是"破 MA20 ✗"还是"缺数据 ✗"✗✓）
-        _why = st['error'] or st['rule'] or '判据为空 ✗'
-        out['error'] = (f'{out["board_name"]}指数({st["index_code"]}) **未放行** ✗'
-                        f'（{_why}）')
-        return out
-    # ★★★★【2026-10-05 用户口径二次调整 ✓】**双创同时放行 ⇒ 整体不放行** ✗✓ ★★★★
-    #   用户原话 ✓："**保留规则，但是需要调整：当科创板和创业板同时放行时，
-    #     判定为整体不放行**" ✓
-    #   ⚠️ 判据与上面**同一套** ✗✓（按 `rule_id` **档位** ✓、**不看比例** ✗）——
-    #     否则会出现"科创板按档位放行 ✓、创业板因 `low_ratio=0` 被判没放行 ✗"
-    #     ⇒ **同时放行识别不出来** ✗✓（口径分裂 ✓）。
-    #   ⚠️ 探另一个板块**只许用纯函数** `_board_index_cap` ✗✓（**不**回调
-    #     `board_release_cap` ✗ —— 那是互相探测 ⇒ **递归** ✗）；
-    #     探测异常（缺数据等 ✓）⇒ 视为**未放行** ✓（保守 ✓，不误伤 ✓）。
-    try:
-        _other = BOARD_CHINEXT if board == BOARD_STAR else BOARD_STAR
-        _os = _board_index_cap(_other, signal_date, config)
-        _other_on = _os.get('rule_id') in ('high', 'low')
-    except Exception:
-        _os, _other_on = {}, False
-    if _other_on:
-        _oname = '创业板' if board == BOARD_STAR else '科创板'
-        out['error'] = (
-            f'★ **双创同时放行 ⇒ 整体不放行** ✗✓（2026-10-05 用户口径 ✓）：'
-            f'{out["board_name"]}指数({st["index_code"]}) 放行 ✓ 且 '
-            f'{_oname}指数({_os.get("index_code") or "?"}) 也放行 ✓'
-            f' ⇒ **当日一律不开新仓** ✗')
-        out['released'] = False
-        return out
-    # ★ 用户口径 ✓：**仓位一律按规则2 的比例** ✓（**部分放行** ✓，即便板块指数走的是规则1 ✗✓）
-    try:
-        low_ratio = float(resolve_position_cap_rules(config)['low_ratio'])
-    except Exception:
-        low_ratio = 0.0
-    if low_ratio <= 0.0:
-        # ⚠️ 档位**是**规则2/规则1 放行 ✓，但比例被配成 0 ✗ ⇒ **实际开不了仓** ✓
-        #   ⇒ 如实归因（**不假装放行** ✗✓ —— 否则日志说"放行"✗ 而实际不买 ✗，最难查 ✗）
-        out['error'] = (f'{out["board_name"]}指数({st["index_code"]}) '
-                        f'**{("规则1" if out["rule_id"] == "high" else "规则2")}放行** ✓，'
-                        f'但 `index_cap_low_ratio`={low_ratio:.0%} ✗ ⇒ **实际不可开仓** ✓'
-                        f'（要按板块回退买 ⇒ 请把该比例配成 > 0 ✓）')
-        out['released'] = False
-        return out
-    out.update(released=True, cap=low_ratio)
-    return out
-
-
-def any_board_release(signal_date: str, config: Optional[Dict] = None) -> bool:
-    """★ 全A 兜底时：**是否至少有一个板块指数放行** ✓
-
-    ⚠️ 用途 ✗✓：供「**不开新仓 ⇒ 跳过选股**」（`skip_selection_when_no_new_position` ✓）
-      判断 —— 若板块放行却仍跳过选股 ✗ ⇒ **次日也没有候选** ✗ ⇒ 本功能**永远买不到** ✗✓
-      （这是最容易漏的一处接线 ✓）。
-
-    ★★【2026-10-05 用户口径二次调整 ✓】**"双创同时放行 ⇒ 整体不放行"也自动生效** ✗✓ ★★
-      缘由 ✓：本函数复用 `board_release_cap` ✓ ⇒ 两边同时放行时它**两个都返回 False** ✗✓
-      ⇒ 本函数**自然返回 False** ✓ ⇒ 当日"不开新仓"✓ ⇒ **正确跳过选股** ✓✓
-      （⚠️ 这正是"两处必须同一判据"的价值 ✗✓：若各写一套 ✗ ⇒ 会出现"逐票不放行 ✗
-        但没跳过选股 ✗"或反之 ⇒ **口径分裂** ✗。）
-    """
-    if not is_board_fallback_enabled(config):
-        return False
-    # ★ 与逐票闸门**同一判据实现** ✗✓（直接复用 `board_release_cap` ✓ 传一个该板块的
-    #   **代表代码** ✓）—— 否则两处口径会漂移 ✗：例如"规则2 放行但比例配成 0"✗ 时
-    #   逐票判"不放行"✗、而这里判"放行"✗ ⇒ 白跑一遍选股（不致错买 ✓，但**口径分裂** ✗✓）。
-    for _code in ('688508', '300750'):
-        if board_release_cap(signal_date, _code, config).get('released'):
-            return True
-    return False
-
-
 def required_index_codes_for_gate(config: Optional[Dict] = None) -> list:
     """★【2026-10-05 适配 ✓】**回测数据闸门**该校验哪些指数 ✓（**主指数在前** ✓）
 
@@ -644,14 +1528,6 @@ def required_index_codes_for_gate(config: Optional[Dict] = None) -> list:
         pass
     if not out:
         out = [DEFAULT_INDEX_CODE]
-    try:
-        if is_board_fallback_enabled(config):
-            for _b in (BOARD_STAR, BOARD_CHINEXT):
-                _c = str(resolve_board_index_code(_b, config) or '').strip()
-                if _c and _c not in out:
-                    out.append(_c)
-    except Exception:                                 # 纯"该查什么"的计算 ✓ ⇒ 绝不抛 ✗
-        pass
     return out
 
 
@@ -764,9 +1640,13 @@ def resolve_position_cap_rules(config: Optional[Dict] = None) -> Dict:
     """读取**档位 + 比例 + 兜底** ✓（阈值与比例**全部可配** ✓）
 
     Returns:
-        `{'high_adx','high_ratio','low_adx','low_ratio','other_ratio',
-          'low_require_above_ma','ma_period'}` ✓
-        ★【2026-09-30 ✓】末两项 = 规则2 的**附加条件开关与 MA 周期** ✓（用户要求 ✓）
+        `{'high_adx','high_ratio','high_min_days','high_allow_bull','low_adx',
+          'low_ratio','other_ratio','low_require_above_ma','ma_period'}` ✓
+        ★【2026-09-30 ✓】`low_require_above_ma` / `ma_period` = 规则2 的
+          **附加条件开关与 MA 周期** ✓（用户要求 ✓）；
+        ★【2026-10-08 ✓】`high_min_days` = 规则1 的**「连续 ≥N 天」门槛** ✓
+          （⚠️ **门槛日**那天还须"后一天 > 前一天" ✓；**越过门槛后不要求递增** ✗✓；
+          ⚠️ 规则1 **没有** MA 开关 ✗✓ —— 曾短暂有过、用户当日即要求去除 ✓）
 
     ⚠️ 校验 ✓：必须 `0 < low_adx < high_adx < 100` ✗✓（反序/相等 ⇒ **告警并按默认
       `18/25`** ✓ —— 否则两条规则会**重叠** ✗、档位无法解释 ✗）。
@@ -783,6 +1663,21 @@ def resolve_position_cap_rules(config: Optional[Dict] = None) -> Dict:
             logger.warning(f'{key}={raw!r} 非法 ⇒ 回落默认 {default:g} ✓')
             return float(default)
 
+    def _int(key: str, default: int, lo_i: int, hi_i: int) -> int:
+        """★ 整型键读取 ✓（**范围外/非数值 ⇒ 回落默认** ✓，绝不猜 ✗）"""
+        raw = effective(key, config, _load_engine_yaml(), default=None)
+        if raw is None or raw == '':
+            return int(default)
+        try:
+            v = int(float(raw))
+        except (TypeError, ValueError):
+            logger.warning(f'{key}={raw!r} 非法 ⇒ 回落默认 {default} ✓')
+            return int(default)
+        if not (lo_i <= v <= hi_i):
+            logger.warning(f'{key}={raw!r} 超范围 [{lo_i},{hi_i}] ⇒ 回落默认 {default} ✓')
+            return int(default)
+        return v
+
     lo = _num('index_cap_low_adx', DEFAULT_CAP_LOW_ADX)
     hi = _num('index_cap_high_adx', DEFAULT_CAP_HIGH_ADX)
     if not (0.0 < lo < hi < 100.0):
@@ -793,7 +1688,16 @@ def resolve_position_cap_rules(config: Optional[Dict] = None) -> Dict:
         'high_adx': hi,
         'high_ratio': _resolve_ratio(config, 'index_cap_high_ratio',
                                      DEFAULT_CAP_HIGH_RATIO),
+        # ★★【2026-10-08 用户要求 ✓】规则1 的**连续天数门槛** ✓（默认 2 ✓；1 = 旧行为 ✓）
+        'high_min_days': _int('index_cap_high_min_days',
+                              DEFAULT_CAP_HIGH_MIN_DAYS, 1, 60),
+        # ★【2026-10-08 用户口径 ✓】规则1 **不再**有「收盘 > MA」开关 ✗✓
+        #   （用户先加后撤 ✓ ⇒ 键与分支一并删除 ✓；规则2 的 `low_require_above_ma` 保留 ✓）
         'low_adx': lo,
+        # ★★【2026-10-13 用户要求 ✓】规则2 的**连续天数门槛**（镜像规则1 ✓；默认 2 ✓，
+        #   1 = 旧行为 ✓ 供 A/B ✓）
+        'low_min_days': _int('index_cap_low_min_days',
+                             DEFAULT_CAP_LOW_MIN_DAYS, 1, 60),
         'low_ratio': _resolve_ratio(config, 'index_cap_low_ratio',
                                     DEFAULT_CAP_LOW_RATIO),
         'other_ratio': _resolve_ratio(config, 'index_cap_other_ratio',
@@ -803,117 +1707,47 @@ def resolve_position_cap_rules(config: Optional[Dict] = None) -> Dict:
         #     （否则"传 rules 时静默丢掉新条件"✗ —— 那正是最难查的一类不一致 ✗✓）
         'low_require_above_ma': resolve_cap_low_require_above_ma(config),
         'ma_period': resolve_cap_ma_period(config),
+        # ★★【2026-10-09 用户要求 ✓（REQ-2026-011）】**规则1 的「多头」条件** ✗→✓
+        #   ⚠️ 同样**放进 rules** ✓ ⇒ `index_position_cap(..., rules=…)` 的调用方**也一并生效** ✓
+        #     （否则"传 rules 时静默丢掉新条件"✗ —— 与 `low_require_above_ma` 同一处理 ✓）。
+        #   ⚠️ 唯一**例外**：**兜底⇒板块回退**那条路会**显式覆盖**成 `False` ✗✓
+        #     （见 `_board_index_cap` ✓ —— 用户 2026-10-09："不改兜底回退的条件" ✓）。
+        'high_allow_bull': resolve_cap_high_allow_bull(config),
+        # ★★【2026-11-03 用户要求 ✓】**规则1 改为只看 ret60** ✗→✓
+        #   `ADX>25 ∧ ret60 > floor` ✓（floor 默认 -5% ✓）
+        'ret60_floor': _num('index_cap_ret60_floor', DEFAULT_CAP_RET60_FLOOR),
+        # ★【2026-11-03 用户要求 ✓】**规则1 的反转通道**：`close > MA10`
+        #   ⇒ `ret60` 不达标时，若已站上 MA10 ⇒ **也放行**（更早抓到反转 ✓）
+        'ret60_ma_period': _int('index_cap_ret60_ma_period', 10, 2, 250),
     }
 
 
 def index_position_cap(signal_date, config: Optional[Dict] = None,
                        index_code: Optional[str] = None,
                        dir_mode: Optional[str] = None,
-                       rules: Optional[Dict] = None) -> Dict:
-    """**当日仓位上限** ✓（用户 2026-09-28 口径 ✓；★ 2026-09-30 规则2 加附加条件 ✓）
+                       rules: Optional[Dict] = None,
+                       allow_bull: Optional[bool] = None,
+                       require_up_days: int = 0) -> Dict:
+    """**当日仓位上限** ✓ —— ★【2026-11-12 用户要求 ✓】**只剩 v2.2 一套规则** ✗→✓
 
-    规则 ✓：`ADX > 25` ∧ `dir=上升` ⇒ **100%** ✓；
-    ★ `ADX < 18` ∧ `dir=上升` ∧ **指数收盘 > MA20** ⇒ **50%** ✓（附加条件 ✓，可关 ✓）；
-    其余（`18 ≤ ADX ≤ 25` ✗ / `dir ≠ 上升` ✗ / ★ `ADX<18` 但**破 MA20 或 MA 不足** ✗ /
-    缺数据 ✗）⇒ **兜底** ✓（默认 0% ⇒ 不允许开仓 ✓，可配 ✓）。
+    用户原话 ✓："去除其他内容，只需要保留 v2.2 版本" ✓
+    ⇒ 旧「规则1（ADX>25 连续 N 天 + 门槛日抬升 + ret60/MA10）／规则2（ADX<18 + 收盘>MA20）」
+      **已整体删除** ✗✓（含兜底比例、+DI 多头、ret60 反向通道等 ✓）。
 
-    ⚠️ 与大盘闸门**共用同一份 T-1 状态** ✓（`_state_at` ✓）⇒ 两处**看到同一个 ADX** ✓；
-      ★ MA 判定也走 **T-1** ✓（`_ma_state_at` ✓）⇒ **不会前视** ✗✓。
+    判定 ✓（细节见 `_index_position_cap_v22` ✓）：
+      · 方向：`ADX.dir` 与 `指数收盘.dir` 均取自**同一个 two_day 状态机** ✓；
+      · 分档：r1~r5 逐档可配（ADX 区间 / 方向 / 均线条件 / 仓位 ✓），按 **r1→r5** 求值 ✓；
+      · 都不满足 ⇒ **其他档**（默认 0% ⇒ 不允许开新仓 ✓）。
+
+    ⚠️ 形参 `rules` / `allow_bull` / `require_up_days` **仅为兼容旧调用方保留** ✗✓
+      （传入**不再影响判定** ✗ —— 旧口径已不存在 ✓）。
 
     Returns:
-        `{'cap','rule','adx','dir','band','state_date','signal_date','index_code','error',
-          'close','ma','ma_period'}` ✓
-        ★ 末三项（2026-09-30 ✓）：规则2 判定用的 **T-1 收盘 / MA / 周期** ✓
-          ⚠️ `close` / `ma` **只在真的进入规则2 分支并读取后**才有值 ✓；规则1 / 兜底档下为
-          `None` ✗（**不去白读一次 MA** ✗ —— 那是逐票逐日调用 ✓，多读一次就是纯浪费 ✗）；
-          `ma_period` 则**总是**给出 ✓（纯配置 ✓，便于日志自证 ✓）。
+        `{'cap','rule','rule_id','adx','dir','band','state_date','signal_date',
+          'index_code','error','dir_index','dir_ok','v22_tier','ma_period','close','ma'}` ✓
     """
-    code = str(index_code or resolve_index_adx_code(config))
-    dm = str(dir_mode or resolve_index_adx_dir_mode(config))
-    r = dict(rules or resolve_position_cap_rules(config))
-    sd = str(signal_date or '').replace('-', '')[:8]
-    # ★★【2026-10-07 用户要求 ✓】**实盘用 T 日收盘口径** 的开关 ✓（默认 False ⇒ 回测不变 ✓）★★
-    _use_today = resolve_cap_use_signal_day(config)
-    out = {'cap': float(r['other_ratio']), 'rule': '', 'adx': None, 'dir': '',
-           'band': '', 'state_date': '', 'signal_date': sd, 'index_code': code,
-           'error': '', 'close': None, 'ma': None,
-           'ma_period': int(r.get('ma_period') or DEFAULT_CAP_MA_PERIOD),
-           # ★★【2026-10-05】结构化**档位** ✓：`'high'`=规则1 / `'low'`=规则2 /
-           #   `'other'`=兜底（含缺数据 / 无信号日 ✓）。
-           #   ⚠️ 为什么要它 ✗✓（用户 2026-10-05 把口径写精确后必须补 ✓）：板块回退判
-           #      "**板块指数是否放行**" ✗ —— 若拿 `cap > 0` 当判据 ✗，则一旦
-           #      `index_cap_low_ratio` 被配成 **0** ✗ ⇒ "规则2 放行"**识别不出来** ✗✓
-           #      （明明是规则2 档，却因比例为 0 被判成"不放行"✗）。
-           #   ⇒ 改用**档位**判 ✓（与比例解耦 ✓）；默认 `'other'` ✓ ⇒ 所有兜底/早退
-           #     路径**自动**正确 ✓（不必逐条改 ✓）。
-           'rule_id': 'other',
-           # ★【2026-10-07 ✓】口径自证 ✓：本行日志能直接看出用的是 **T** 还是 **T-1** ✓
-           'use_signal_day': bool(_use_today)}
-    if len(sd) != 8:
-        out['rule'] = '无有效信号日期 ⇒ 用兜底上限 ✓'
-        return out
-    st = _state_at(sd, code, dm, use_signal_day=_use_today)
-    out.update({k: st[k] for k in ('adx', 'dir', 'band', 'state_date')})
-    if st['error']:
-        out['error'] = st['error']
-        out['rule'] = f'大盘数据不可用 ✗ ⇒ 用**兜底**上限 {float(r["other_ratio"]):.0%} ✓'
-        return out
-    from utils.stock_adx_state import DIR_UP
-    a, d = st['adx'], str(st['dir'] or '')
-    if a is None or d != DIR_UP:
-        # ⚠️ 归因必须**精确** ✗✓（实测踩过 ✓：原先两句并列 ⇒ `dir=下降` 时也显示
-        #   "预热不足"✗ ⇒ 排查时被误导 ✗ —— 项目惯例：日志要能**直接定位原因** ✓）
-        _why = ('大盘 ADX 预热不足（无值 ✓）' if a is None
-                else f'大盘 dir={d or "未定"}（**非上升** ✗）')
-        out['rule'] = (f'{_why} ⇒ 用**兜底**上限 {float(r["other_ratio"]):.0%} ✓'
-                       + ('（**不允许开仓** ✓）' if r['other_ratio'] <= 0 else ''))
-        return out
-    a = float(a)
-    if a > float(r['high_adx']):
-        out['cap'] = float(r['high_ratio'])
-        out['rule_id'] = 'high'                       # ★ 结构化：规则1 ✓
-        out['rule'] = (f'规则1 ✓：大盘 ADX({a:g}) > {float(r["high_adx"]):g} 且 dir=上升 ✓'
-                       f' ⇒ 上限 {float(r["high_ratio"]):.0%} ✓')
-    elif a < float(r['low_adx']):
-        _lo = float(r['low_adx'])
-        _other = float(r['other_ratio'])
-        _other_txt = (f'{_other:.0%} ✓'
-                      + ('（**不允许开仓** ✓）' if _other <= 0 else ''))
-        if not r.get('low_require_above_ma'):
-            # ⚠️ 开关关 ✓ ⇒ **旧行为** ✗✓：完全不读 MA ✗ ⇒ 与历史/基准**逐字一致** ✓（A/B 用 ✓）
-            out['cap'] = float(r['low_ratio'])
-            out['rule_id'] = 'low'                   # ★ 结构化：规则2 ✓（与比例无关 ✓）
-            out['rule'] = (f'规则2 ✓：大盘 ADX({a:g}) < {_lo:g} 且 dir=上升 ✓'
-                           f' ⇒ 上限 {float(r["low_ratio"]):.0%} ✓'
-                           f'（`index_cap_low_require_above_ma=false` ⇒ **未加 MA 条件** ✓）')
-            return out
-        # ★★【2026-09-30 用户要求 ✓】附加条件 ✓：**指数收盘 > MA20**（同一 T-1 口径 ✓）★★
-        _p = int(r.get('ma_period') or DEFAULT_CAP_MA_PERIOD)
-        ma = _ma_state_at(sd, code, _p, use_signal_day=_use_today)
-        out.update(close=ma['close'], ma=ma['ma'], ma_period=ma['ma_period'])
-        if ma['error'] or ma['ma'] is None or ma['close'] is None:
-            # ⚠️ MA 取不到 / 不足 _p 根 ⇒ **保守**落兜底 ✓（与"缺数据 ⇒ 不允许开仓"同取向 ✓）
-            _err = ma['error'] or f'MA{_p} 不可用 ✗'
-            out['rule'] = (f'规则2 **未通过** ✗：大盘 ADX({a:g}) < {_lo:g} 且 dir=上升 ✓，'
-                           f'但 {_err} ⇒ 用**兜底**上限 {_other_txt}')
-            return out
-        _c, _m = float(ma['close']), float(ma['ma'])
-        if _c > _m:
-            out['cap'] = float(r['low_ratio'])
-            out['rule_id'] = 'low'                   # ★ 结构化：规则2 ✓（与比例无关 ✓）
-            out['rule'] = (f'规则2 ✓：大盘 ADX({a:g}) < {_lo:g} ✓ 且 dir=上升 ✓ 且 '
-                           f'收盘({_c:.2f}) > MA{_p}({_m:.2f}) ✓'
-                           f' ⇒ 上限 {float(r["low_ratio"]):.0%} ✓')
-        else:
-            out['rule'] = (f'规则2 **未通过** ✗：大盘 ADX({a:g}) < {_lo:g} 且 dir=上升 ✓，'
-                           f'但 收盘({_c:.2f}) ≤ MA{_p}({_m:.2f}) ✗（**未站上均线** ✗）'
-                           f' ⇒ 用**兜底**上限 {_other_txt}')
-        return out
-    else:
-        out['rule'] = (f'大盘 ADX({a:g}) 落在 [{float(r["low_adx"]):g},'
-                       f'{float(r["high_adx"]):g}] ✓ ⇒ 用**兜底**上限 '
-                       f'{float(r["other_ratio"]):.0%} ✓（用户未定义该档 ✓）')
-    return out
+    return _index_position_cap_v22(signal_date, config,
+                                   index_code=index_code, dir_mode=dir_mode)
 
 
 def index_position_cap_gate(signal_date, current_ratio,
@@ -923,18 +1757,14 @@ def index_position_cap_gate(signal_date, current_ratio,
 
     用户口径 ✓："**当持仓 > 仓位上限时，停止开新仓** ✓（**可以加仓** ✓）"。
 
-    ★★【2026-10-05 用户要求 ✓】**板块回退** ✗→✓：全A 兜底 0% 时，
-      若**该票所属板块**的指数（科创板 `000688.SH` ✓ / 创业板 `399006.SZ` ✓）放行
-      ⇒ 按**部分放行（规则2 比例）** ✓，但**只有该板块的票**能买 ✓。
-      ⚠️ `stock_code` 不传（旧调用方 ✓）⇒ **不启用板块回退** ✓（= 旧行为 ✓）。
+    ★【2026-11-12 用户要求 ✓】**板块回退已整体删除** ✗✓（本闸门只看全A 仓位上限 ✓）。
 
     Args:
         current_ratio: 当日**持仓比例** ✓（0~1 ✓；回测 = `1 − 现金/总资产` ✓，实盘同口径 ✓）
-        stock_code: 个股代码 ✓（仅用于**板块回退**的"对应指数"判定 ✓；其余逻辑不用它 ✓）
+        stock_code: 个股代码 ✓（⚠️ 2026-11-12 起**不再影响判定** ✗✓ —— 参数保留只为兼容旧调用方 ✓）
 
     Returns:
-        `{'passed','skipped','reason','cap','rule','ratio','adx','dir',
-          'board','board_name','board_index_code','board_adx','board_released'}` ✓
+        `{'passed','skipped','reason','cap','rule','ratio','adx','dir'}` ✓
 
     ⚠️ 比较用 **`≥`** ✗✓（**不是** `>` ✗ —— 见 `DEFAULT_CAP_OTHER_RATIO` 注释 ✓：
       上限 `0%` 时若用 `>` ⇒ **空仓反而能开仓** ✗，与"其他情况不允许开仓"✗ 矛盾 ✓）。
@@ -942,37 +1772,11 @@ def index_position_cap_gate(signal_date, current_ratio,
     ⚠️ **只用于开新仓** ✗✓（**加仓不得**调用本函数 ✗）。
     """
     out = {'passed': True, 'skipped': True, 'reason': '', 'cap': None,
-           'rule': '', 'ratio': None, 'adx': None, 'dir': '',
-           # ★【2026-10-05】板块回退的自证字段 ✓（**无论走不走回退都给出** ✓，便于归因 ✓）
-           'board': '', 'board_name': '', 'board_index_code': '',
-           'board_adx': None, 'board_released': False}
+           'rule': '', 'ratio': None, 'adx': None, 'dir': ''}
     if not is_index_position_cap_enabled(config):
         out['reason'] = '未启用 ✓'
         return out
     cap = index_position_cap(signal_date, config, **kw)
-    _board = {}
-    # ★★【2026-10-05 用户要求 ✓】**全A 不放行**才看板块 ✓（全A 放行 ⇒ 全部股票照旧 ✓）★★
-    if (float(cap.get('cap') or 0.0) <= 0.0 and str(stock_code or '').strip()
-            and is_board_fallback_enabled(config)):
-        _board = board_release_cap(signal_date, stock_code, config)
-        if _board.get('released'):
-            _base_cap = float(cap.get('cap') or 0.0)          # 全A 兜底值（0% ✓）
-            _a = _board.get('adx')
-            _a_txt = (f'{float(_a):.2f}' if _a is not None else '-')
-            cap = dict(cap)                                   # ⚠️ 不改原 dict ✗
-            cap['cap'] = float(_board['cap'])                 # ★ = 规则2 比例（部分放行 ✓）
-            cap['rule'] = (
-                f'**板块回退** ✓：全A 兜底 {_base_cap:.0%} ✗，但'
-                f'{_board["board_name"]}指数({_board["index_code"]}) ADX({_a_txt}) '
-                f'**放行** ✓ ⇒ 本票 {stock_code} 属{_board["board_name"]} ✓ '
-                f'⇒ 按**部分放行**（规则2 比例）{float(_board["cap"]):.0%} ✓'
-                f'；⚠️ **仅本板块**可买 ✗（其它板块仍 0% ✓）')
-    if _board:
-        out.update({'board': _board.get('board', ''),
-                    'board_name': _board.get('board_name', ''),
-                    'board_index_code': _board.get('index_code', ''),
-                    'board_adx': _board.get('adx'),
-                    'board_released': bool(_board.get('released'))})
     try:
         ratio = float(current_ratio)
     except (TypeError, ValueError):
@@ -985,9 +1789,7 @@ def index_position_cap_gate(signal_date, current_ratio,
         #    已把"缺数据"✗ 包含在内 ✓（`index_position_cap` 给了兜底 0% ✓）⇒ **保守拒绝** ✓；
         #    这与"大盘闸门缺数据 ⇒ 保守拒绝"**同一取向** ✓（两处不会互相矛盾 ✓）。
         out['reason'] = (f'仓位上限 {cap["cap"]:.0%} ✗ ⇒ **不允许开新仓** ✓'
-                         f'（**可以加仓** ✓）；{cap["rule"]}'
-                         + (f'；板块回退 ✗：{_board.get("error")}'
-                            if _board and not _board.get('released') else ''))
+                         f'（**可以加仓** ✓）；{cap["rule"]}')
         return out
     if cap['error']:                              # 兜底被配成 > 0 ✓ 且有取数异常 ⇒ 提示但不拦 ✗
         out['reason'] = cap['error']
@@ -1016,14 +1818,10 @@ def format_index_position_cap_result(gate: Dict) -> str:
             f"（{gate.get('reason') or gate.get('rule') or 'OK ✓'}）")
 
 
-def describe_index_position_cap_params(config: Optional[Dict] = None) -> str:
-    """**仓位上限参数一行摘要** ✓（回测/实盘**同一实现** ✓；打**真生效值 + 来源** ✓）"""
+def _describe_cap_params_v22(config: Optional[Dict] = None) -> str:
+    """v2.2 参数摘要 ✓（**每档一行**：阈值 / 方向 / 均线 / 仓位 ✓；与旧口径分开展示 ✓）"""
     from utils.backtest_mode import is_explicit, preset as _preset
-    try:
-        on = is_index_position_cap_enabled(config)
-        r = resolve_position_cap_rules(config)
-    except Exception as e:                       # 纯日志 ✓ ⇒ 绝不抛 ✗
-        return f'（仓位上限参数读取失败 ✗({e})）'
+    r = resolve_v22_rules(config)
     _pres = _preset(config) or {}
 
     def _src(key: str) -> str:
@@ -1031,36 +1829,50 @@ def describe_index_position_cap_params(config: Optional[Dict] = None) -> str:
             return '配置'
         return '模式预设' if key in _pres else '内置默认'
 
-    # ★【2026-09-30 用户要求 ✓】规则2 的**附加条件**也要**自证** ✗→✓（否则 A/B 时看不出
-    #   当天到底按哪套口径跑的 ✗ —— 本项目惯例：每次回测都把真值打进日志 ✓）
-    _p = int(r.get('ma_period') or DEFAULT_CAP_MA_PERIOD)
-    if r.get('low_require_above_ma'):
-        _rule2 = (f'规则2：ADX<{r["low_adx"]:g} 且 dir=上升 且 **收盘>MA{_p}** ⇒ '
-                  f'{r["low_ratio"]:.0%} ✓'
-                  f'（MA{_p} 用 T-1 收盘 ✓；**MA 不足 ⇒ 落兜底** ✓；'
-                  f'来源={_src("index_cap_low_require_above_ma")} ✓）')
-        _other = (f'{r["low_adx"]:g}≤ADX≤{r["high_adx"]:g} / dir≠上升 / '
-                  f'ADX<{r["low_adx"]:g} 但收盘≤MA{_p} / 缺数据')
-    else:
-        _rule2 = (f'规则2：ADX<{r["low_adx"]:g} 且 dir=上升 ⇒ {r["low_ratio"]:.0%} ✓'
-                  f'（**未加 MA 条件** ✓ = 旧行为 ✓）')
-        _other = (f'{r["low_adx"]:g}≤ADX≤{r["high_adx"]:g} / dir≠上升 / 缺数据')
-    # ★★【2026-10-05 用户要求 ✓】**板块回退**也要**自证** ✗→✓ ★★
-    #   为何必须打 ✗✓：这是**新增的开仓许可来源** ✓ —— 不打则"某天为什么买了科创板"
-    #   或"为什么只有科创板能买"✗ 只能靠猜 ✗✓（本项目惯例：每次回测都打真生效值 ✓）。
-    #   ⚠️ 先算好整段文案再拼 ✗✓（**不要在 f-string 里塞三元表达式** ✗ —— 实测极易数错括号 ✗）。
-    if is_board_fallback_enabled(config):
-        _fb_txt = (f'**板块回退**=开 ✓（{_src("index_cap_board_fallback")} ✓）：全A 兜底 0% 时 ⇒ '
-                   f'科创板({resolve_board_index_code(BOARD_STAR, config)}) ✓ / '
-                   f'创业板({resolve_board_index_code(BOARD_CHINEXT, config)}) ✓ '
-                   f'**各自放行则按规则2 比例部分放行** ✓（⚠️ **仅本板块**可买 ✗✓）；'
-                   f'★ **双创同时放行 ⇒ 整体不放行** ✗✓（2026-10-05 用户口径 ✓）')
-    else:
-        _fb_txt = '**板块回退**=关 ✓（= 旧行为：全A 兜底 0% ⇒ **全部不买** ✓）'
+    on = is_index_position_cap_enabled(config)
+    ma_p = int(r['ma_period'])
+    parts = []
+    for t in r['tiers']:
+        lo = '−∞' if t['min'] is None else f'{t["min"]:g}'
+        hi = '+∞' if t['max'] is None else f'{t["max"]:g}'
+        ma_txt = f' ∧ 收盘>MA{ma_p}' if t['ma'] else ''
+        _disp = {'rule3': '规则3'}.get(str(t['name']), str(t['name']))
+        if str(t['name']) == 'rule3' and not bool(r.get('rule3_enabled', True)):
+            _disp += '（已停用 ✗）'          # ★【2026-11-12 ✓】逐条开关
+        if str(t.get('pos')) == 'below_ma60':
+            _disp += '（仅阶段底部：收盘<MA60）'
+        elif str(t.get('pos')) == 'above_ma60':
+            _disp += '（仅顶部：收盘>MA60）'
+        parts.append(f'**{_disp}**: ADX∈[{lo},{hi}) ∧ '
+                     f'{V22_DIR_LABEL.get(str(t["dir"]), t["dir"])}{ma_txt} '
+                     f'⇒ {t["ratio"]:.0%}')
+    _lg = r.get('legacy') or {}
+    _lg_txt = ''
+    if _lg:
+        _r1_nm = '规则1' if _lg.get('high_enabled', True) else '规则1（已停用 ✗）'
+        _r2_nm = '规则2' if _lg.get('low_enabled', True) else '规则2（已停用 ✗）'
+        _lg_txt = (
+            f'★ **{_r1_nm}**：{_lg["high_adx"]:g}<ADX<{_lg["high_adx_upper"]:g}'
+            f' ∧ 连续≥{int(_lg["high_min_days"])}天 ∧ 门槛日递增 ∧ dir↑'
+            f' ∧ (ret60>{100 * _lg["ret60_floor"]:+.1f}% 或 收上MA{int(_lg["ret60_ma_period"])})'
+            f' ⇒ {_lg["high_ratio"]:.0%} | '
+            f'★ **{_r2_nm}**：ADX<{_lg["low_adx"]:g} ∧ 连续≥{int(_lg["low_min_days"])}天'
+            f' ∧ dir↑' + (f' ∧ 收盘>MA{ma_p}' if _lg.get('low_require_above_ma') else '')
+            + f' ⇒ {_lg["low_ratio"]:.0%} | ')
     return (f'enable_index_position_cap={on}（{_src("enable_index_position_cap")} ✓） | '
-            f'规则1：ADX>{r["high_adx"]:g} 且 dir=上升 ⇒ {r["high_ratio"]:.0%} ✓ | '
-            f'{_rule2} | '
-            f'其他（{_other}）⇒ {r["other_ratio"]:.0%}'
-            + ('（**不允许开仓** ✓）' if r['other_ratio'] <= 0 else '') + ' | '
-            f'持仓 ≥ 上限 ⇒ **停开新仓** ✓（**加仓不受限** ✗✓；比较=`≥` ✗） | '
-            + _fb_txt)
+            + _lg_txt
+            + ' | '.join(parts)
+            + f' | 其他（未落入任何档 / 缺数据）⇒ {r["other_ratio"]:.0%}'
+            + ('（**不允许开仓** ✓）' if r['other_ratio'] <= 0 else '')
+            + ' | 求值 **规则1 → 规则2 → 规则3** ✓（都不满足 ⇒ 其他档 ✓）'
+            + ' | 持仓 ≥ 上限 ⇒ **停开新仓** ✓（加仓不受限 ✓）')
+
+
+def describe_index_position_cap_params(config: Optional[Dict] = None) -> str:
+    """**仓位上限参数一行摘要** ✓（**只有 v2.2** ✓；打真生效值 + 来源 ✓）"""
+    try:
+        return _describe_cap_params_v22(config)
+    except Exception as e:                   # 纯日志 ✓ ⇒ 绝不抛 ✗
+        return f'（仓位上限参数读取失败 ✗({e})）'
+
+

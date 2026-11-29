@@ -61,13 +61,21 @@ PRESETS: Dict[str, Dict] = {
     MODE_ADX: {
         'enable_stock_adx_filter': True,       # 个股 ADX 闸门 ✓（首仓 + 加仓 ✓）
         'pool_entry_mode': 'veto_only',        # **免评分** ✓（只排除一票否决 ✓）
-        'enable_add_open_rise_check': True,    # 加仓也做开盘 ±4% ✓
+        'enable_add_open_rise_check': True,    # 加仓也做「开盘涨跌幅 ±4%」（**双向** ✓，2026-10-08）
         # ★【2026-09-28 用户口径 ✓】**当日仓位上限** ✓（**只约束"开新仓"** ✗加仓）
         #   ⚠️ 用户 2026-09-28 ✓：原「大盘 ADX 硬闸门」**整体取消** ✗
         #     （"这个规则取消，**由仓位上限总控**" ✓）⇒ 本预设**不再有**
         #     `enable_index_adx_filter` ✓（键已一并删除 ✗ —— 不留半开档 ✗，
         #      避免又出现"两套口径相冲"✗）
-        #   规则 ✓：大盘 `ADX>25` ∧ `dir上升` ⇒ 100% ✓；`ADX<18` ∧ `dir上升` ⇒ 50% ✓；
+        #   规则 ✓：大盘 `ADX>25` **连续 ≥2 天** ∧ ★**方向 = `dir上升` 或 `多头`（`+DI>−DI`）**
+        #     ⇒ 100% ✓（★【2026-10-08 用户口径 ✓（澄清后）】"**不是逐日递增** ✓，是**当天是
+        #     第二天 >25 时要求递增** ✓，**后面还是 adx>25 且 dir 上升**" ✓ ⇒ **门槛日须抬升** ✓、
+        #     之后只看 `>25 ∧ 方向` ✓；**只有规则1** 有该要求 ✓，且规则1 **不判均线** ✓；
+        #     ★【2026-10-09 ✓（REQ-2026-011）】**方向条件放宽** ✗→✓："3、dir上升或多头" ✓ ＋
+        #     "确定就是数据库中的 `trend_direction`（`+DI > −DI`）" ✓ ⇒ 默认
+        #     `index_cap_high_allow_bull=true` ✓（置 `false` ⇒ **只认 `dir上升`** ✓，A/B 用 ✓）；
+        #     ⚠️ **只放宽规则1** ✗✓：规则2 / 兜底 / **兜底⇒板块回退** 一律不动 ✓）；
+        #     `ADX<18` ∧ `dir上升` ⇒ 50% ✓；
         #   **持仓 > 上限 ⇒ 停止开新仓** ✓（**加仓不受限** ✓）；
         #   ⚠️ 阈值/比例**全部可配** ✓（`index_cap_high_adx` / `index_cap_low_adx` /
         #     `index_cap_high_ratio` / `index_cap_low_ratio` / `index_cap_other_ratio` ✓）
@@ -261,3 +269,60 @@ def merge_backtest_defaults(config: Dict,
         logger.info(f'回测配置 ✓ 由 yaml `backtest:` 节补齐 {len(filled)} 项：'
                     f'{", ".join(filled)}（请求/DB 未传的项才补 ✓）')
     return out
+
+
+#: ★【2026-10-09 用户要求 ✓】持仓过期天数的**内置默认** ✓（= 改动前写死的那个 10 ✓）
+DEFAULT_POSITION_EXPIRE_HOLD_DAYS = 10
+
+
+def resolve_position_expire_hold_days(config: Dict = None) -> int:
+    """★★ **「持仓过期天数」的唯一解析口** ✗→✓（回测与实盘**共用** ✓ 单一真源 ✓）★★
+
+    用户原话 ✓："**a，持有天数需要生效**" ✓
+
+    ## 事故背景 ✗✓（**本轮修的就是它** ✓）
+
+    前端「回测配置」页那个「**持有天数**」提交的键是 **`hold_period`** ✗，
+      而它**只被用在一行日志文案**里 ✗✓（`backtest_engine` 的 `sell_rule` ✓）；
+      真正判"**持仓过期**"的是 **`position_expire_hold_days`** ✗ ——
+      而它**不在 yaml ✗、不在白名单 ✗、不在前端 ✗** ⇒ **永远写死 10** ✗✓
+      ⇒ 用户在前端改「持有天数」= **完全没用** ✗。
+
+    ## 现定口径 ✓（**回落** ✗✓，与本仓既有手法一致 ✓）
+
+    | 顺序 | 来源 | 说明 |
+    |---|---|---|
+    | ① | **显式** `position_expire_hold_days` | **优先** ✓（向后兼容 ✓ / A/B ✓）|
+    | ② | ★ **回落 `hold_period`** ✓ | = 前端「**持有天数**」✓（`pool_order ← reverse_pool_order` ✓、`index_adx_code ← regime_router.index_code` ✓ 同一手法 ✓）|
+    | ③ | 内置默认 **10** ✓ | 与**改动前**逐字一致 ✓ |
+
+    ★ **影响面** ✓：当前 yaml `hold_period: 10` ✓ 与旧默认 **10** ✓ **相同**
+      ⇒ **零行为变化** ✓（只有你把「持有天数」改成别的值时才会变 —— 那正是你要的 ✓）。
+
+    ⚠️ **保守** ✗✓：非法（非数值 / 空 / `< 1`）⇒ **回落 10** ✓ 并告警 ✓，**绝不抛** ✗。
+
+    Args:
+        config: 已合并过的配置（回测 = `merge_backtest_defaults` 后的 ✓；
+                实盘 = `StrategyRunner.config` ✓）
+    Returns:
+        int ✓ —— 持有**超过**该交易日数 **且** 收益率 ≤ 阈值 ⇒ 判"持仓过期"卖出 ✓
+    """
+    cfg = config if isinstance(config, dict) else {}
+    raw = cfg.get('position_expire_hold_days')
+    src = '显式 `position_expire_hold_days` ✓'
+    if raw is None or raw == '':
+        raw = cfg.get('hold_period')
+        src = '**回落 `hold_period`** ✓（= 前端「持有天数」✓）'
+    if raw is None or raw == '':
+        return DEFAULT_POSITION_EXPIRE_HOLD_DAYS
+    try:
+        v = int(float(raw))
+    except (TypeError, ValueError):
+        logger.warning(f'持仓过期天数 {raw!r} 非法（来源={src}）✗ ⇒ 回落 '
+                       f'{DEFAULT_POSITION_EXPIRE_HOLD_DAYS} ✓')
+        return DEFAULT_POSITION_EXPIRE_HOLD_DAYS
+    if v < 1:
+        logger.warning(f'持仓过期天数 {v} < 1（来源={src}）✗ ⇒ 回落 '
+                       f'{DEFAULT_POSITION_EXPIRE_HOLD_DAYS} ✓')
+        return DEFAULT_POSITION_EXPIRE_HOLD_DAYS
+    return v

@@ -105,6 +105,12 @@ strategies:
     support_method: t_day_low
     description: 低位九转策略，使用T日（选股日）最低价作为支撑位
 
+  # 低位企稳策略（★ 2026-10-19 补登记 ✓ 原缺 ✗ —— 与低位九转同为"低位选股"✓
+  #   故同样用 **T日（选股日）最低价** 作支撑 ✓；不再走 default=ma20 ✗）
+  LowStabilizeStrategy:
+    support_method: t_day_low
+    description: 低位企稳策略，使用T日（选股日）最低价作为支撑位
+
   # 龙头策略
   LeaderStrategy:
     support_method: key_open

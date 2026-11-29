@@ -35,6 +35,8 @@ VETO_SCORE = -100
 # 策略类名到中文名称的映射
 STRATEGY_CLASS_NAME_MAP = {
     'BottomTrendInflectionStrategy': '底部趋势拐点',
+    # ★【2026-10-19 补登记 ✓】低位企稳策略（原缺 ✗ ⇒ 评分/日志只能显示**类名** ✗）
+    'LowStabilizeStrategy': '低位企稳策略',
     'TrendAccelerationInflectionStrategy': '趋势加速拐点',
     'TrendResonanceReversalStrategy': '趋势共振反转策略',
     'ResistanceBreakoutStrategy': '阻力位突破策略',

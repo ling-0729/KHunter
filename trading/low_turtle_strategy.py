@@ -33,17 +33,23 @@ class LowTurtleStrategy(TurtleStrategy):
     def __init__(self, config):
         """初始化低位海龟策略
 
-        默认参数：n_entry=1, n_exit=6, atr_period=12（配合低位策略的短线突破）
+        默认参数：n_entry=3, n_exit=6, atr_period=3（配合低位策略的短线突破）
         其余参数沿用海龟原值。
 
         Args:
             config: 策略配置
         """
-        # 低位版预设：1/6/12
+        # ★★【2026-10-19 用户要求 ✓】低位版预设 **1/6/12 → 3/6/3** ✗→✓ ★★
+        #   用户原话 ✓："**请将低位海龟择时策略的参数改为 3，6，3**" ✓
+        #   ⇒ `n_entry=3`（3 日高点）/ `n_exit=6`（6 日低点）/ `atr_period=3`（ATR 3 日）✓
+        #   ⚠️ **三处必须同值** ✗✓：本 `low_preset` ✓ ／
+        #     `timing_strategies.LOW_TURTLE_DEFAULT_PARAMS` ✓ ／
+        #     `config/strategy_params.yaml` 的 `LowTurtleStrategy.params` ✓
+        #     （本项目历史上吃过"三层漂移"的亏 ✗ ⇒ 有 `test_turtle_config_unified` 守着 ✓）。
         low_preset = {
-            'n_entry': 1,        # 入场通道：1日高点（前一日高点）
+            'n_entry': 3,        # 入场通道：3日高点
             'n_exit': 6,         # 出场通道：6日低点
-            'atr_period': 12,    # ATR周期：12日
+            'atr_period': 3,     # ATR周期：3日
             'entry_atr': 0.02,   # 入场ATR比例
             'add_atr': 0.5,      # 加仓ATR间隔
             'exit_atr': 2.0,     # ATR止损倍数

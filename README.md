@@ -2,48 +2,57 @@
 
 KHunter 是一套**开箱即用的A股量化交易系统**，集数据管理、策略选股、择时交易、风险控制、回测验证于一体，为个人投资者提供从数据到交易的全流程量化解决方案。
 
-> **当前版本：1.7.1（2026-10-07）** ｜ 详细变更见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md) ｜ 发布清单见 [`RELEASE_FILES.md`](RELEASE_FILES.md)
+> **当前版本：1.8.0（2026-11-29）** ｜ 详细变更见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md) ｜ 发布清单见 [`RELEASE_FILES.md`](RELEASE_FILES.md)
 >
-> ### 🆕 1.7.1 亮点（策略清单同步）
-> - **选股策略：12 种**（原 13 种；**9 个已归档**至 `strategy/disabled/`，不再参与选股）；
-> - **择时策略：8 种**（原 5 种；新增 **低位海龟**、**海龟plus**、**趋势回调缩量**）；
-> - **顺势宝规则简化**：买 2 种（稳健启动 / 强势突破）＋ 加仓 1 种（=买②口径，数量按海龟递减）＋ 卖出 1 种（最低价 < 中轨 且 MACD 转绿 ⇒ 全清）；
-> - ⚠️ 清单以**启动时注册表**为准（详见下方策略表与 `RELEASE_NOTES.md`）。
+> ### 🆕 1.8.0 亮点（交易闸门体系 / 卖出规则族 / 时点口径彻底统一）
+> - **新增选股策略「低位企稳」**（`low_stabilize`）⇒ 选股策略 **13 种**；**低波趋势、恐慌反包**归档 ⇒ 归档合计 **11 个**；
+> - **买入闸门成链**（首仓与加仓**一律**过闸）：当日仓位上限 → 市场广度（研究，默认关）→ 个股 ADX → **高位九转**（新增，默认开）
+>   → **板块拥挤度停买**（新增）→ K 线前置过滤；
+> - **卖出规则族**：止盈 / 止损 / **移动止损（回撤比例可配 + 强趋势 8%→12% 两档）** / **加仓标的专属止损**（默认关）
+>   / **板块拥挤度卖出** / 持仓过期（持有天数真正生效）/ 亏损冷却；
+> - ★ **未来函数成批修复**：止盈·持仓过期·加仓止损改用**信号日收盘**判定（原先误用执行日开盘价）；
+>   大盘档位、个股 ADX、九转、拥挤度、移动止损档位**共用同一份配置**，回测**硬钉"前一根"**；
+> - **当日仓位上限升级**：规则1 加 ADX 上界（25~45）与 ret60 地板、规则2 仓位 0.5→**0.7**，两条均要求**连续 ≥2 天**；
+>   新增可选 **v2.2**（三条规则：旧规则1 + 旧规则2 + r5，默认 `legacy` 不启用）；**板块回退已删除**（0% 即整体不放行）；
+> - **买入池排序 K2**（`mid_score`）：持仓整段优先 + 其余"距池内中位最近"优先，回测/自适应/实盘同一实现；
+> - **数据结构**：`market_index_adx` 就地加 4 列（`ret20 / crowding / crowding_pct / crowding_pct_n`），
+>   启动迁移**逐列判缺 + 幂等 + WAL 安全自动备份 + 审计表**；
+> - **首页新增「板块拥挤度」卡**（科创板 / 创业板 相对全A 超额 + 分位徽章），替换原「风控 VaR」卡；
+> - **实盘（PTrade）**：委托价改为"当前价 +0.3%"、卖出市价单、**±4% 双向护栏**、加仓免检、卖出成交确认后再买入；
+> - **飞书日报**新增「仓位上限（大盘档位）」整块（打印判定日、口径、上限与命中规则，缺数据如实回退）。
 >
-> ### 🆕 1.7.0 亮点
-> - **当日仓位上限（大盘 ADX 判定）**：`ADX>25 ∧ 上升` ⇒ 100% ｜ `ADX<18 ∧ 上升 ∧ 收盘>MA20` ⇒ 50% ｜ **其他 ⇒ 0%（不开新仓，加仓不受限）**；
->   含**板块回退**（全A 兜底时按板块指数部分放行，**仅限对应板块**）与细则「**双创同时放行 ⇒ 整体不放行**」；
-> - **实盘/回测时点口径统一**：两边都是「**信号日当天收盘**」（实盘 T 日信号 → T+1 成交；回测信号日 = 执行日前一根），
->   **大盘档位与个股闸门共用同一解析器**，且**回测硬钉"前一根"**（不会前视）；
-> - **回测数据本地化 + 离线闸门**：四类本地数据（交易日历/资金流/基本面/公告）+ ADX；回测**完全离线**、结果可复现；
->   ★ **数据源无权限 ⇒ 自动跳过、不中断**（逐维度/逐指数留痕，不计失败）；
-> - **结构完整性**：补齐 `trading_plan` 表与 `khunter.key_date` 列；启动**自动建表/补列**（含迁移前备份与审计表）；
-> - **飞书日报**新增「大盘 ADX + 当日仓位上限判定」一节（含判定日与口径，缺数据如实标注）；
-> - **初始化页**新增「大盘指数 ADX」维度（一键全量 = 7 项）；
-> - ⚠️ **升级 / 新装后必做「ADX 两类回填」**（否则个股闸门会**静默不放行** ⇒ 完全不买入 ✗）：
->   ```python
->   # ① 个股 ADX（stock_kline.adx 的"值"不会随建表产生 ✗）
->   from utils.global_db import get_global_db
->   from utils import stock_adx as SA
->   print(SA.backfill_all(get_global_db().connect()))      # 分钟级 ✓ 幂等 ✓ 可反复跑 ✓
->   ```
->   ```powershell
->   # ② 指数 ADX（主指数 + 科创板 + 创业板）
->   python tools/backfill_index_adx.py --indexes 399006.SZ,000688.SH --start 20200101 --end 20260930
->   # ③ 自检（覆盖率 / 起点预热 / 接线 / yaml↔DB 一致性）
->   python tools/manual_check_adx.py
->   ```
->   顺序：**重启**（自动建表/补列）→ 初始化页勾全 **7 项** → ①②回填 → ③自检 → 才开回测 ✓。
+> ### ⚠️ 升级 / 新装必做（顺序照做，否则相关闸门会**静默不生效**）
+> ```python
+> # ① 个股 ADX（stock_kline.adx 的"值"不会随建表产生）
+> from utils.global_db import get_global_db
+> from utils import stock_adx as SA
+> print(SA.backfill_all(get_global_db().connect()))      # 分钟级 / 幂等 / 可反复跑
+> ```
+> ```powershell
+> # ② 指数 ADX（主指数 + 科创50 + 创业板指）
+> python tools/backfill_index_adx.py --indexes 399006.SZ,000688.SH --start 20200101 --end 20261129
+> # ③ 自检（覆盖率 / 起点预热 / 接线 / yaml↔DB 一致性）
+> python tools/manual_check_adx.py
+> ```
+> 顺序：**重启**（自动建表/补列）→ 初始化页勾全 **7 项**（含「大盘指数 ADX」）→ ①②回填
+> → **拥挤度回填**（与 ADX 同批自动完成，或等日更【第 13 步】补齐）→ ③自检 → 才开回测。
 >
-> ⚠️ 本仓库**只发布源码**：`test_*.py`（回归测试）与 `config/config.yaml`（含本地凭据）**不入库** ℹ️
+> ⚠️ 本仓库**只发布源码**：`test_*.py`（本地回归测试）**不入库**；
+> `config/config.yaml` **已纳入版本管理的是脱敏版** —— 本机含真实飞书凭据的版本**严禁提交**。
 
 
 ## ✨ 核心优势
 
 ### 🎯 多策略选股和择时
-- **12种选股策略** - 覆盖底部反转、形态突破、均线共振等多个维度（★ 2026-10-07 更新：原 13 种中 **9 个已归档**至 `strategy/disabled/`，见下方说明）
-- **8种择时策略** - 辅助判断买卖时机（★ 2026-10-07 更新：新增 低位海龟、海龟plus、趋势回调缩量；顺势宝规则已简化）
+- **13 种选股策略** - 覆盖底部反转、形态突破、均线共振、超跌反弹、低位企稳等多个维度
+  （★ 2026-11-29：新增 **低位企稳**；**11 个已归档**至 `strategy/disabled/`，不参与选股）
+- **8 种择时策略** - 辅助判断买卖时机（另有 1 个研究对照 `always_buy`，仅用于隔离"选股 vs 择时"）
 - **策略灵活组合** - 支持多策略组合，精准捕捉投资机会
+
+### 🛡️ 一体化的闸门与卖出规则
+- **买入闸门成链** - 大盘仓位上限 → 市场广度（研究项）→ 个股 ADX → 高位九转 → 板块拥挤度停买 → K 线前置过滤
+- **卖出规则族** - 止盈 / 止损 / 移动止损（可配回撤比例，强趋势自动放宽）/ 加仓标的专属止损 / 板块拥挤度卖出 / 持仓过期 / 亏损冷却
+- **时点口径唯一** - 所有判定都用**信号日收盘**，执行日用**执行日开盘**；回测硬钉"前一根"，实盘用 T 日收盘，两边同一条口径
 
 ### 📊 完整的数据支持
 - **5000+只A股数据** - 覆盖全市场股票，支持最多三年历史数据回溯
@@ -52,17 +61,14 @@ KHunter 是一套**开箱即用的A股量化交易系统**，集数据管理、�
 
 ### 🌐 可视化管理界面
 - **Web管理系统** - 实时查看股票数据、执行选股、分析结果
-- **K线图可视化** - 为每只入选股票生成K线图，直观展示技术形态
+- **K线图可视化** - 为每只入选股票生成K线图，直观展示技术形态，并标注九转计数
 - **策略参数配置** - 在线修改策略参数
-
-<!-- ⚠️【2026-10-07 ✓】此处原有"系统界面截图"（指向 image/imp.jpeg）✗ ——
-     但 image/ 目录**不在仓库中** ✗（git ls-files 无此路径 ✓）⇒ 渲染时是**坏图** ✗
-     ⇒ 已移除占位 ✓（本文件**不再含任何图片语法** ✓）。
-     如需展示截图：把图片放到 web/static/images/ 下再引用 ✓（该目录已在库 ✓）。 -->
+- **闸门与卖出规则可视化** - 仓位上限、九转、拥挤度、移动止损、池排序均可在回测配置页调整
 
 ### 🔒 风险控制
-- **VaR风险控制** - 基于VaR的风险评估和仓位管理
+- **VaR风险控制** - 基于VaR的风险评估和仓位管理（首页卡片已替换为板块拥挤度，接口保留）
 - **自动风险过滤** - 自动排除ST股、退市股、市值过低股票、近期涨幅过高等高风险标的
+- **仓位上限 + 板块拥挤度** - 用大盘 ADX 分档控制当日总仓位；双创拥挤度过高时停买/卖出
 
 ## 📈 股票评分系统
 
@@ -87,23 +93,21 @@ KHunter采用**五维度综合评分模型**，从多个角度全面评估股票
 5. **追踪管理** - 对狩猎场股票进行追踪和管理
 
 ### 📈 策略回测功能
-- **回测配置** - 配置回测参数，包括策略选择、回测时间范围、资金管理等
-- **回测执行** - 执行策略回测，模拟真实交易环境
-- **结果分析** - 展示回测结果，包括收益率、胜率、最大回撤等指标
-- **交易记录** - 查看详细的交易记录，了解策略表现
-- **收益曲线** - 展示资金曲线，直观展示策略效果
+- **回测配置** - 配置回测参数：策略选择、时间范围、资金管理、闸门与卖出规则
+- **回测执行** - 执行策略回测，模拟真实交易环境（数据闸门前置校验、离线可复现）
+- **结果分析** - 展示收益率、胜率、最大回撤等指标，附**参数快照**（历史结果可回看当时口径）
+- **交易记录** - 查看详细交易明细，卖出类型可区分 止盈 / 止损 / 移动止损 / 加仓止损 / 拥挤度卖出 / 持仓过期 / 策略卖出
+- **收益曲线** - 展示资金曲线（日终按当日收盘估值，可逐笔对账）
+- **批量回测** - 后端队列执行，关闭浏览器不中断，带 ETA 预估
 
 
 ### 🚀 开箱即用
 - **一键启动** - 快速开始选股
 - **完善的文档** - 详细的策略说明和使用指南
 ### 环境要求
-- ★ **Python 3.10+**（2026-10-07 更正 ✗→✓）
-  - ⚠️ 原文档写 "3.8+" ✗ —— 实测**不成立** ✗：`web_server.py` 等使用
-    `StrategyRunner | None` 形式的**联合类型注解** ✓，且文件**没有**
-    `from __future__ import annotations` ✓ ⇒ 该语法会**立即求值** ✗ ⇒
-    **3.8 / 3.9 会直接报错、服务起不来** ✗✓（按旧文档装环境会踩坑 ✗）
-  - 开发/生产环境实测为 **3.12** ✓（`python --version` 复核过 ✓）
+- ★ **Python 3.10+**（**3.8 / 3.9 起不来**：`web_server.py` 等使用 `StrategyRunner | None` 联合类型注解，
+  且未启用 `from __future__ import annotations` ⇒ 该语法会立即求值）
+  - 开发/生产环境实测为 **3.12**
 - pip 或 conda
 
 ### 安装步骤
@@ -126,15 +130,18 @@ python main.py web
 
 访问 `http://localhost:5001` 可使用以下功能：
 
-- **系统概览** - 股票数量、最新数据日期、系统状态
-- **股票列表** - 所有股票基本信息，支持搜索和分页
+- **系统概览** - 股票数量、最新数据日期、系统状态；★ 首页新增 **板块拥挤度卡**（科创板 / 创业板 相对全A 超额 + 分位徽章 + 样本数）
+- **股票列表** - 所有股票基本信息，支持搜索和分页；K 线支持九转标注
 - **选股执行** - 执行选股并查看详细结果，支持多策略组合
 - **策略配置** - 在线查看和修改策略参数
-- **策略回测** - 配置和执行策略回测，查看回测结果
+- **回测配置** - 闸门 / 仓位上限 / 卖出规则 / 池排序等参数可视化调整（yaml 为唯一真源）
+- **策略回测** - 配置和执行策略回测，查看回测结果、交易明细、收益曲线与参数快照
+- **自适应回测** - 按市场状态分档回测（入口默认隐藏，页面与接口保留）
+- **批量回测** - 后端队列执行，关闭浏览器不中断，支持 ETA 预估
 - **狩猎场** - 查看多维度评分的股票筛选结果
-- **数据管理** - 查看数据更新状态，执行数据初始化和更新
+- **数据管理 / 初始化** - 一键初始化 **7 项**维度（基础数据 / 历史行情 / 交易日历 / 资金流 / 基本面 / 公告 / **大盘指数 ADX**）
 - **看板功能** - 展示金股、热门行业和板块分布
-- **策略运行器** - 策略自动化执行（需配置文件）
+- **策略运行器** - 策略自动化执行（需配置文件），实盘与回测同一套闸门与卖出规则
 
 初次使用必须执行的功能：
 初始化数据，数据更新
@@ -148,15 +155,17 @@ python main.py web
 
 **注意**：由于免费数据源的稳定性问题，经过测试，策略选股功能可以稳定使用，但是由于选股排名和狩猎场等功能依赖于除k线以外的如资金面，基本面，板块，事件等数据，可能存在数据无法稳定获取的情况，对功能有一定影响。一方面开发者积极探索稳定数据源，另一方面可以通过注册tushare获取api token解决数据稳定性问题，完整功能需要6000积分，带来的困扰请理解。
 
-## 📊 12种选股策略
+## 📊 13 种选股策略
 
-> ★ **2026-10-07 更新**（以**实际注册**为准 ✓）：
-> 1. 本表 = 启动时 `StrategyRegistry` **真实注册**的 12 个策略 ✓（与运行日志逐字一致 ✓）；
-> 2. 另有 **9 个已归档**至 `strategy/disabled/` ✗：底部趋势拐点、趋势加速拐点、涨停横盘、强势洗盘弱转强、
->    趋势起点、W底、金叉未绿、低位TD9、碗口反弹（`_bowl_rebound_disabled.py`）——
->    ⚠️ 它们**不再参与选股**（仅留档备查 ✓）；如需启用 ⇒ 移回 `strategy/` 并在注册表登记 ✓；
-> 3. `config/strategy_order.yaml` 中仍列有 `MTopStrategy` / `MultiDeathCrossStrategy` 等**已不存在的策略** ✗
->    ⇒ 该项配置属**历史遗留**，实际执行以注册表为准 ✓。
+> ★ **2026-11-29 更新**（以**启动时注册表**为准）：
+> 1. 本表 = 启动时 `StrategyRegistry` **真实注册**的 13 个策略（注册方式：扫描 `strategy/*.py` 中的 `BaseStrategy` 子类，
+>    **跳过 `_` 开头文件与 `disabled/` 子目录**；启动时还会**自动剔除**"文件已不存在的旧条目"）；
+> 2. 另有 **11 个已归档**、不参与选股：底部趋势拐点、趋势加速拐点、涨停横盘、强势洗盘弱转强、趋势起点、W底、
+>    金叉未绿、低位TD9、**低波趋势**、**恐慌反包**（以上 10 个在 `strategy/disabled/`）
+>    ＋ 碗口反弹（`_bowl_rebound_disabled.py`，下划线前缀不被扫描）；
+>    如需启用 ⇒ 移回 `strategy/`（并在 `strategy_params.yaml` / `strategy_weights.json` 补登记）；
+> 3. `config/strategy_order.yaml` 中仍列有 `MTopStrategy` / `MultiDeathCrossStrategy` / `MA20MA60Strategy` 等
+>    **已不存在的策略** ⇒ 属**历史遗留**，实际执行以注册表为准。
 
 | # | 策略名称 | 核心逻辑 | 适用场景 |
 |----|---------|--------|--------|
@@ -172,11 +181,14 @@ python main.py web
 | 10 | **次新腰斩策略** | 次新股大幅回撤后的反弹 | 超跌反弹 |
 | 11 | **超跌反弹** | 短期超跌后的修复反弹 | 反弹博弈 |
 | 12 | **2560战法** | 基于特定K线形态的选股策略 | 形态突破 |
+| 13 | **低位企稳策略**（`low_stabilize`） | ★ 新增：**低动量** ∧（**低位九转** ∨ **第二个底分型**）∧ **阳线 + 温和放量**（默认放量 ≥20%） | 深跌后首阳抄底 |
 
-## ⏰ 8种择时策略
+> 备注：`低位企稳` 需要**全市场 K 线**做横截面动量排名；全市场数据不可得时**当日不产信号**（缺数据不放行的严格取向）。
 
-> ★ **2026-10-07 更新** ✓：新增 **低位海龟**（去 MA20 过滤）、**海龟plus**（只做第二买点）、
-> **趋势回调缩量策略** ✓；**顺势宝**规则已**简化**（见下 ✓）⇒ 共 **8 种**（原 5 种）。
+## ⏰ 8 种择时策略
+
+> ★ 相对 1.7.1 无新增正式择时策略；另有 **1 个研究对照** `always_buy`（无条件买入，用于隔离"选股 vs 择时"），
+> **不在前端下拉中**，只可通过回测参数指定。
 
 | # | 策略名称 | 核心逻辑 | 适用场景 |
 |----|---------|--------|--------|
@@ -187,21 +199,31 @@ python main.py web
 | 5 | **低位海龟**（`low_turtle`） | 海龟系，**去掉 MA20 过滤** | 更早入场 |
 | 6 | **海龟plus**（`turtle_plus`） | 海龟系，**只做第二买点** | 趋势确认后加仓 |
 | 7 | **趋势回调缩量策略**（`uptrend_pullback`） | 上升趋势中**回调且缩量**时介入 | 趋势回踩 |
-| 8 | **顺势宝**（`macd_bollinger`） | ★ **已简化**：买 2 种（稳健启动 / 强势突破）＋ 加仓 1 种（=买②口径，数量按**海龟递减** `1/(已加仓+2)`）＋ 卖出 1 种（**最低价 < 中轨 且 MACD 转绿** ⇒ 全清） | 趋势跟随 |
+| 8 | **顺势宝**（`macd_bollinger`） | 买 2 种（稳健启动 / 强势突破）＋ 加仓 1 种（=买②口径，数量按**海龟递减** `1/(已加仓+2)`）＋ 卖出 1 种（**最低价 < 中轨 且 MACD 转绿** ⇒ 全清） | 趋势跟随 |
 
 ### 策略参数配置
 
 可以前端功能调整策略参数。每个策略都有独立的参数配置，支持在线修改。
 
+### 交易闸门与卖出参数配置
+
+回测配置页（`🔧 回测配置`）可直接调整，**回测与实盘共用同一份** `config/backtest_engine_config.yaml`：
+
+- **仓位上限**：规则1/2 阈值与连续天数、`index_cap_low_ratio`、三条规则逐条开关、v2.2 模式（旧规则1/2 + r5）；
+- **个股 ADX**：入场区间、是否要求站上均线（首仓/加仓各自）；
+- **高位九转**：`enable_high_td9_filter`、`high_td9_threshold`（默认 8）；
+- **板块拥挤度**：停买线（默认 96）/ 卖出线（默认 99），填 **0 = 关闭**；
+- **移动止损**：回撤比例（默认 8%）、模式（`fixed` / `adx_scaled`）、放宽档倍数（1.5 ⇒ 8%→12%）；
+- **卖出与持有**：止盈、止损、持有天数、持仓过期收益阈值、加仓标的止损（默认关）、亏损冷却。
 
 ## 🛠️ 技术栈
 
-- ★ **Python 3.10+** - 核心语言（⚠️ 原写 "3.8+" ✗ 与代码不符，见「环境要求」说明 ✓）
-- **akshare** - A股实时/历史数据获取
+- ★ **Python 3.10+** - 核心语言（"3.8+" 与代码不符，见「环境要求」说明）
+- **akshare** - A股实时/历史数据获取（另有 Tushare / 东财 / 腾讯作为降级通道）
 - **pandas/numpy** - 数据处理与技术指标计算
 - **matplotlib** - K线图生成
 - **Flask** - Web管理界面
-- **SQLite** - 数据存储
+- **SQLite** - 数据存储（WAL 模式，启动自动建表/补列）
 
 ## 📁 项目结构
 
@@ -216,9 +238,9 @@ python main.py web
 │   ├── fund_flow_analyzer.py    # 资金流分析
 │   ├── event_analyzer.py        # 事件分析
 │   └── report_generator.py      # 报告生成
-├── strategy/                    # 策略模块（★ 2026-10-07 按实际注册清单更正 ✓）
-│   ├── __init__.py              # 初始化文件
+├── strategy/                    # 策略模块（★ 2026-11-29：13 个生效 / 11 个归档）
 │   ├── base_strategy.py         # 策略基类
+│   ├── strategy_registry.py     # 策略注册表（扫描顶层 *.py，剔除已下线条目）
 │   ├── golden_triangle_strategy.py      # 金三角策略
 │   ├── limit_up_pullback_strategy.py    # 涨停回马枪策略
 │   ├── morning_star.py          # 启明星策略
@@ -231,11 +253,13 @@ python main.py web
 │   ├── new_stock_drawdown_strategy.py   # 次新腰斩策略
 │   ├── oversold_rebound_strategy.py     # 超跌反弹
 │   ├── strategy_2560_selection.py       # 2560战法
+│   ├── low_stabilize_strategy.py        # ★ 低位企稳（新增）
 │   ├── parallel_strategy_executor.py    # 并行策略执行器
-│   ├── strategy_registry.py     # 策略注册表
 │   ├── pattern_config.py / pattern_library.py / pattern_matcher.py  # 形态库
-│   ├── _bowl_rebound_disabled.py        # 碗口反弹（**已禁用** ✗）
-│   └── disabled/                # ★ 已归档策略（**不参与选股** ✗，共 8 个）
+│   ├── _bowl_rebound_disabled.py        # 碗口反弹（下划线前缀 ⇒ 不注册）
+│   └── disabled/                # ★ 已归档策略（不参与选股，共 10 个）
+│       ├── low_vol_trend_strategy.py    # 低波趋势（★ 新增归档）
+│       ├── panic_reversal_strategy.py   # 恐慌反包（★ 新增归档）
 │       ├── bottom_trend_inflection.py   # 底部趋势拐点
 │       ├── trend_acceleration_inflection.py  # 趋势加速拐点
 │       ├── limit_up_sideways_strategy.py     # 涨停横盘
@@ -244,45 +268,64 @@ python main.py web
 │       ├── w_bottom_strategy.py         # W底
 │       ├── golden_cross_not_green.py    # 金叉未绿
 │       └── low_td9_strategy.py          # 低位TD9
-├── trading/                     # 交易和评分模块
-│   ├── __init__.py              # 初始化文件
-│   ├── backtest_engine.py       # 回测引擎
-│   ├── backtest_dao.py          # 回测数据访问
-│   ├── backtest_batch_queue.py  # 批量回测队列
+├── trading/                     # 交易、闸门、回测与评分模块
+│   ├── backtest_engine.py       # 回测引擎（闸门链 + 卖出规则族 + 参数快照）
+│   ├── regime_backtest_engine.py  # 自适应（市场状态路由）回测
+│   ├── regime_router.py         # 市场状态路由（复用大盘 ADX 三档，无状态机）
+│   ├── index_adx_filter.py      # 大盘档位 / 当日仓位上限 / 板块拥挤度停买与卖出
+│   ├── stock_adx_filter.py      # 个股 ADX 闸门
+│   ├── td9_filter.py            # ★ 高位九转买入闸门
+│   ├── trailing_stop.py         # ★ 移动止损（基础档 / 放宽档）
+│   ├── add_stop_rule.py         # ★ 加仓标的专属止损
+│   ├── market_breadth_filter.py # ★ 市场广度仓位上限（研究，默认关）
+│   ├── pool_ranker.py           # ★ 买入池排序（added_asc / added_desc / mid_score）
+│   ├── buy_filter.py            # K 线买入前置过滤（含双向 ±4%）
+│   ├── always_buy_timing.py     # ★ 研究对照：无条件买入（不在前端下拉）
+│   ├── timing_strategies.py     # 择时策略工厂
+│   ├── backtest_dao.py / backtest_batch_queue.py  # 回测数据访问 / 批量队列
 │   ├── routes.py                # API路由
-│   ├── khunter_api.py           # 狩猎场API
-│   ├── khunter_dao.py           # 狩猎场数据访问
-│   ├── khunter_data_processor.py  # 狩猎场数据处理
-│   ├── khunter_support_calculator.py  # 狩猎场支撑位计算
-│   ├── khunter_buy_point_judge.py  # 狩猎场买点判断
-│   ├── stock_score_calculator.py  # 股票评分计算
-│   ├── stock_score_dao.py       # 股票评分数据访问
-│   ├── stock_score_api.py       # 股票评分API
+│   ├── khunter_*.py             # 狩猎场（API / DAO / 处理 / 支撑位 / 买点）
+│   ├── stock_score_*.py         # 五维评分
 │   ├── strategy_execution_plan.py  # 策略执行计划
-│   ├── strategy_runner.py       # 策略运行器
-│   ├── macd_bollinger_strategy.py  # 顺势宝策略
-│   └── ...
+│   ├── strategy_runner.py       # 策略运行器 / 实盘调度（与回测同口径）
+│   ├── ptrade/khunter_auto_trade.py  # PTrade 实盘下单
+│   └── macd_bollinger_strategy.py  # 顺势宝策略
 ├── utils/                       # 工具模块
 │   ├── akshare_fetcher.py       # AKShare数据获取
-│   ├── csv_manager.py           # CSV数据管理
-│   ├── technical.py             # 技术指标
-│   ├── kline_chart.py           # K线图生成
+│   ├── trade_date_utils.py      # 交易日历（权威源 / K线兜底 / 完整性校验）
+│   ├── sector_crowding.py       # ★ 板块拥挤度（ret20 超额 + 前 500 日分位）
+│   ├── market_index_adx.py      # 大盘指数 ADX（多指数 / 区间补齐）
+│   ├── td_sequential.py         # 九转（唯一实现）
+│   ├── schema_migrations.py     # 启动自愈迁移（幂等 / 备份 / 审计）
+│   ├── backtest_config_store.py # 回测配置读写（yaml 为源）
+│   ├── backtest_data_gate.py    # 回测数据闸门（7 项校验）
+│   ├── backtest_param_overview.py  # ★ 参数总览（生效值 + 来源）
+│   ├── backtest_mode.py         # 回测模式/预设与持有天数唯一解析口
+│   ├── market_temperature.py    # 市场温度（四维降级链）
+│   ├── kline_chart.py / technical.py / csv_manager.py
 │   ├── log_config.py            # 日志配置与自动清理
-│   ├── risk_manager.py          # 风险管理
-│   ├── risk_controller.py       # 风险控制器
-│   ├── var_calculator.py        # VaR计算器
-│   ├── risk_config_loader.py    # 风险配置加载器
+│   ├── risk_manager.py / risk_controller.py / var_calculator.py / risk_config_loader.py
 │   └── ...
 ├── config/                      # 配置文件
-│   ├── config.yaml              # 主配置
+│   ├── config.yaml              # 主配置（**仓库内为脱敏版**，本机凭据版不得提交）
+│   ├── config.yaml.template     # 配置模板
+│   ├── backtest_engine_config.yaml  # 回测/实盘共用的闸门与卖出参数（yaml 为源）
+│   ├── regime_router.yaml       # 市场状态路由参数
 │   ├── strategy_params.yaml     # 策略参数
-│   ├── strategy_order.yaml      # 策略顺序
+│   ├── strategy_order.yaml      # 策略顺序（含历史遗留项，执行以注册表为准）
 │   ├── strategy_weights.json    # 策略权重
+│   ├── strategy_kelly_config.yaml / support_methods.yaml / pool_removal_config.yaml
 │   ├── risk_config.yaml         # 风险配置
 │   └── ...
+├── tools/                       # 运维与研究脚本
+│   ├── backfill_index_adx.py    # 指数 ADX 回填
+│   ├── manual_check_adx.py      # ADX 自检（覆盖率/接线/yaml↔DB 一致性）
+│   ├── run_adx_ab.py            # ADX A/B 对比
+│   ├── backfill_backtest_metrics.py  # 回测指标回填
+│   └── exit_param_walkforward.py  # ★ 出场参数 walk-forward 防过拟合校验
 ├── web/                         # Web前端
 │   ├── templates/               # HTML模板
-│   └── static/                  # 静态资源
+│   └── static/                  # 静态资源（资源版本号 ?v=57）
 ├── data/                        # 数据库脚本
 │   ├── DataSql.sql              # 数据库结构脚本
 │   └── InitData.sql             # 初始化数据脚本
@@ -293,11 +336,14 @@ python main.py web
 
 ### 配置文件
 
-- **主配置文件** (`config/config.yaml`) - 系统级配置，包括数据获取、选股和Web服务设置
+- **主配置文件** (`config/config.yaml`) - 系统级配置，包括数据获取、定时流水线、飞书通知、PTrade 目录
+  （⚠️ **仓库内为脱敏版**；本机填入真实凭据的版本**不要提交**）
+- **回测/实盘参数** (`config/backtest_engine_config.yaml`) - 闸门、仓位上限、止损止盈、池排序、成交口径
+  （**yaml 为唯一真源**，改完按 mtime 自动失效缓存，不必重启）
+- **市场状态路由** (`config/regime_router.yaml`) - 自适应回测的方向口径与确认天数
 - **策略参数配置** (`config/strategy_params.yaml`) - 各策略的参数配置
-- **策略顺序配置** (`config/strategy_order.yaml`) - 策略执行顺序
-- **策略权重配置** (`config/strategy_weights.json`) - 策略权重设置
-- **风险配置** (`config/risk_config.yaml`) - 风险控制参数配置
+- **策略顺序/权重** (`config/strategy_order.yaml` / `config/strategy_weights.json`) - 执行顺序与五维评分权重
+- **风险与配套配置** - `risk_config.yaml`、`strategy_kelly_config.yaml`、`support_methods.yaml`、`pool_removal_config.yaml`
 
 详细配置说明请参考各配置文件中的注释。
 
@@ -312,14 +358,30 @@ python main.py web
 
 这样既能保证数据的及时性，又能避免不必要的网络请求。为保证数据完整准确，建议16：00后执行更新。
 
+### 日更流水线要点（收盘后）
+
+- **个股 ADX** 紧跟 K 线更新之后重算（`update.stock_adx`）；
+- 【第 12 步】 **大盘指数 ADX**：默认指数 + 科创50 + 创业板指，按上次更新日 `fill_from` **连续补齐断洞**，单指数失败不影响其它；
+- 【第 13 步】 **板块拥挤度**：必须排在大盘 ADX 之后（纯读库计算），新增 `ret20 / crowding / crowding_pct / crowding_pct_n` 四列；
+- **市场温度**：四个维度各有降级通道（本地 K 线 / 东财 / 腾讯），单个接口故障不再整环节停摆；
+- **交易日历**：akshare 权威源（近 3 年、6h 缓存）→ Tushare → 本地缓存；缓存原子写、只增不减、拒绝空写、损坏隔离；
+  在线权威不可用时自动用本机 `stock_kline` 并集兜底修复。
+
+### 回测数据闸门（离线可复现）
+
+- 回测进程内**禁止一切在线调用**；开跑前逐项校验 `交易日历 / 资金流 / 基本面 / 公告 / 个股 ADX / 大盘 ADX` 并写入数据指纹；
+- 资金流默认**不校验**；`pool_entry_mode=direct` 时自动跳过评分类维度；`strict` 默认 true，缺失即**终止**而非静默跑；
+- 缺数据时会明确提示"缺的是哪一项、缺到哪天"，并对"缺的正是今天"给出"改终点 / 等收盘"两条出路。
+
 ## 🔧 扩展新策略
 
 ### 创建新策略
 
-1. 在 `strategy/` 目录创建新文件，继承 `BaseStrategy`
+1. 在 `strategy/` 目录创建新文件，继承 `BaseStrategy`（**文件名不要以 `_` 开头**，否则不会被扫描注册）
 2. 实现 `calculate_indicators()` 和 `select_stocks()` 方法
-3. 在 `config/strategy_params.yaml` 添加参数
-4. 系统自动识别并执行
+3. 在 `config/strategy_params.yaml` 添加参数，并在 `config/strategy_name_mapping.yaml` / `utils/strategy_name_mapper.py` 登记中文名
+   （否则回测按中文名解析会找不到；建议同时补 `strategy_weights.json` 与 `strategy_kelly_config.yaml`）
+4. 系统启动时自动识别并执行；若要下线策略，移入 `strategy/disabled/` 即可（启动时会自动剔除残留注册项）
 
 示例：
 ```python

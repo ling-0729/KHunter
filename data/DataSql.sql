@@ -708,7 +708,12 @@ CREATE TABLE IF NOT EXISTS backtest_trade (
     sell_price REAL,
     -- sell_price: 卖出价格，类型REAL，可选
     sell_type TEXT,
-    -- sell_type: 卖出类型，类型TEXT，可选，可选值take_profit/stop_loss/hold_expired
+    -- sell_type: 卖出类型，类型TEXT，可选
+    --   ★【2026-11-29 注释同步 ✓】实际落库值域（以 backtest_engine.py / strategy_runner.py 为准）：
+    --     take_profit 止盈 / stop_loss 固定止损 / trailing_stop 移动止损（含放宽档）/
+    --     add_stop 加仓标的专属止损 / board_crowding 板块拥挤度卖出 /
+    --     position_expire 持仓过期（旧值 hold_expired 已不再写入）/ no_new_high 三日未创新高 /
+    --     strategy_sell 策略卖出 / strategy_reduce 策略减仓 / manual 手工卖出
     return_rate REAL,
     -- return_rate: 收益率，类型REAL，可选，单位百分比
     profit_loss REAL,
@@ -955,6 +960,23 @@ CREATE TABLE IF NOT EXISTS market_index_adx (
     -- data_points: 参与计算的样本K线数，类型INTEGER，可选
     has_enough_data INTEGER NOT NULL DEFAULT 0,
     -- has_enough_data: 样本是否充足（period*2），类型INTEGER，必填，默认0，1表示充足
+    -- ★★【2026-10-10 用户要求 ✓】**板块拥挤度**（就地加字段 ✗✓，**不新建表** ✗）★★
+    --   用户原话 ✓："不应该新建表，应该在 market_index_adx 上增加字段即可" ✓
+    --   用户口径 ✓：拥挤度(板块,T) = 板块指数20日涨幅 − 大盘(全A)20日涨幅，单位**百分点(pp)** ✓；
+    --     分位 = 该值在【**T 之前** 500 个交易日】里的分位(0~100%) ✓，**无前视** ✓。
+    --   ⚠️ 为什么本表够用 ✗✓：表粒度就是 `(trade_date, index_code)` ✓ ⇒ **板块行**
+    --     （000688.SH 科创50 ✓ / 399006.SZ 创业板指 ✓）天然可以存"它相对全A的超额"✓；
+    --     基准行 000985.CSI 自身**不写** crowding（留 NULL ✓ —— 自己跟自己比无意义 ✓）。
+    --   ⚠️ 老库由 `utils/schema_migrations.py` 的 ALTER TABLE 迁移补列 ✓（见该文件 ✓）；
+    --     此处同步写在建表里 ⇒ **新装库与迁移库结构一致** ✗✓（防两套结构漂移 ✗）。
+    ret20 REAL,
+    -- ret20: 本指数20日涨幅（%），类型REAL，可选（三个指数**都算** ✓，拥挤度要用两份）
+    crowding REAL,
+    -- crowding: **拥挤度** = ret20(本板块) − ret20(全A)，单位**百分点(pp)**，类型REAL，可选；基准行留NULL
+    crowding_pct REAL,
+    -- crowding_pct: 拥挤度在【T之前500个交易日】里的**平均秩分位**（0~100），类型REAL，可选；NULL=样本不足
+    crowding_pct_n INTEGER,
+    -- crowding_pct_n: 参与分位的实际样本数（≤500；<500 时前端可标注"样本不足500"），类型INTEGER，可选
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     -- created_at: 创建时间
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),

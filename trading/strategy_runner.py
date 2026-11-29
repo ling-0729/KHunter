@@ -35,6 +35,9 @@ from trading.ptrade.ptrade_feedback import (
 from trading.strategy_kelly_loader import KellyCalculator
 from trading.strategy_execution_plan import ExecutionPlan, StrategyCombination
 from trading.backtest_dao import BacktestDAO
+# ★★【2026-10-09 用户要求 ✓】**加仓标的专属止损** ✓（**与回测共用同一实现** ✓）
+from trading.add_stop_rule import (SELL_TYPE_ADD_STOP, add_stop_applicable,
+                                   add_position_stop_gate, reference_high)
 from utils.feature_config_checker import FeatureConfigChecker
 
 # 配置日志
@@ -55,6 +58,38 @@ POOL_PERSIST_FILE = "data/running/buy_candidate_pool.json"
 NON_STOCK_KEYWORDS = ('标准券', '质押券')
 #   深市标准券代码段（如 131990）；沪市标准券（205xxx）以名称为准
 STANDARD_BOND_CODE_PREFIXES = ('131',)
+
+
+# ============ PTrade CSV：买卖方向判定（★ 2026-10-08 加固 ✓ **唯一口径** ✓）============
+#   ⚠️ 加固背景 ✗✓（用户实盘排查取证 ✓）：导出端原先用**内联三元表达式**判方向 ✗ ⇒
+#     遇到未列出的 `signal_type` 会写出 `side=''` ✗ ⇒ PTrade 侧分类循环
+#     （`if side == 'sell': … elif side == 'buy': …`）**两边都不进** ✗
+#     ⇒ 该信号被**静默丢弃、且不计入任何跳过计数** ✗✓（日志表现为"信号凭空少几条"✗，
+#       极难排查 ✗）。⇒ 现抽出**纯函数**（可单测 ✓）+ 未识别时**显式告警** ✓。
+#   ⚠️ 别名集合与加固前**一字未动** ✗✓（只多加 `strip().lower()` 容错 ✓ ⇒ 不改交易语义 ✓）。
+_PTRADE_CSV_BUY_TYPES = ('buy', 'buy_open', 'first', 'add')
+_PTRADE_CSV_SELL_TYPES = ('sell', 'sell_close', 'strategy_sell', 'take_profit',
+                          'trailing_stop', 'stop_loss', 'position_expire')
+
+
+def _ptrade_csv_side(signal_type) -> str:
+    """PTrade CSV 的 `side` 取值判定（**唯一实现** ✓，纯函数 ✓ 可单测 ✓）
+
+    ★ 与加固前**逐字等价** ✓，只多两件事 ✗✓：
+      ① **`strip().lower()` 容错** ✓（`'BUY'` / `' sell '` 不再变成空串 ✗）；
+      ② 未识别 ⇒ 返回 **`''`** ✓，由调用方**告警 + 计数** ✓（原先默默写空 ✗）。
+
+    Args:
+        signal_type: 信号里的 `signal_type`（缺失时上游回退 `trade_type` ✓）
+    Returns:
+        str: `'buy'` / `'sell'` / **`''`（未识别 ⇒ 调用方必须告警 ✗✓）**
+    """
+    st = str(signal_type if signal_type is not None else '').strip().lower()
+    if st in _PTRADE_CSV_BUY_TYPES:
+        return 'buy'
+    if st in _PTRADE_CSV_SELL_TYPES:
+        return 'sell'
+    return ''
 
 
 def is_non_stock_instrument(stock_code, stock_name=None) -> bool:
@@ -322,7 +357,10 @@ class StrategyRunner:
         except Exception as e:
             logger.warning(f"加载股票池移除配置失败: {str(e)}")
             # 默认资金流向规则配置
-            self._fund_flow_rules = {'is_enabled': True, 'net_flow_threshold': -10000, 'min_hold_days': 1}
+            # ★【2026-10-10 用户要求 ✓】兜底默认也改为 **False** ✗→✓
+            #   （配置读取失败时**不得**静默把资金流检查开回来 ✗ ⇒ 与回测口径分裂 ✗）
+            self._fund_flow_rules = {'is_enabled': False, 'net_flow_threshold': -10000,
+                                     'min_hold_days': 1}
             return {}
     
     def _load_support_methods_config(self) -> Dict:
@@ -590,24 +628,15 @@ class StrategyRunner:
                 if 'cool_down_end' not in item:
                     item['cool_down_end'] = None
             
-            # 打印股票池清单
-            logger.info(f"========== 股票池清单 ({len(pool)} 只) ==========")
-            for i, item in enumerate(pool, 1):
-                stock = item.get('stock', item)
-                code = stock.get('stock_code', 'N/A')
-                name = stock.get('stock_name', 'N/A')
-                score = stock.get('score', 0)
-                added_date = item.get('added_date', 'N/A')
-                support = item.get('support_level', 0)
-                strategy = item.get('strategy_name', 'N/A')
-                is_cooling = item.get('is_cooling', False)
-                cool_down_end = item.get('cool_down_end', 'N/A')
-                cooling_info = f" | 冷却中" if is_cooling else ""
-                if is_cooling and cool_down_end:
-                    cooling_info = f" | 冷却中(至{cool_down_end})"
-                logger.info(f"  {i}. {code} {name} | 评分: {score:.1f} | 入池: {added_date} | 支撑: ¥{support:.2f} | 策略: {strategy}{cooling_info}")
-            logger.info("=" * 50)
-            
+            # ★【2026-10-08 用户要求 ✓】此处**只写文件** ✗✓ —— 原"平铺清单"已**移走** ✗→✓
+            #   用户原话 ✓："**股票池应该显示排序后的股票池，请显著标明持仓股在最前面，
+            #     请参考回测的格式，保持一致**" ✓
+            #   ⇒ 改由 `_reorder_pool_for_buy` 在**排序之后**统一打印 ✓
+            #     （`pool_ranker.format_pool_listing` ✓ = 与回测**同一实现** ✓ ⇒ 格式一致 ✓、
+            #      带 `── ① 持仓股优先（加仓）✓ ──` 分组头 ✓）。
+            #   ⚠️ 若把清单留在这里 ✗ ⇒ 会打成**第二份、格式不同、且看不出排序**的清单 ✗
+            #     ⇒ 两边迟早不一致 ✗（正是本次要修的问题 ✓）。
+
             data = {
                 'last_date': date,
                 'pool': pool,
@@ -622,7 +651,33 @@ class StrategyRunner:
             logger.error(f"保存股票池文件失败: {str(e)}")
     
     # ==================== 停牌检查 ====================
-    
+
+    @staticmethod
+    def _is_suspended_row(row) -> bool:
+        """★ 单根 K 线是否"停牌兜底行" ✗✓（判据与回测 `BacktestEngine._has_trading_data_on_date` **同源** ✓）
+
+        - `volume <= 0` ⇒ 停牌兜底 ✓（正常交易日**成交量不可能为 0** ✓）；
+        - ⚠️ **不判"四价全同"** ✗✓：**一字板**（涨停/跌停一字 ✓）四价全同但 `volume>0` ✓
+          ⇒ 判了会把**真实行情**当停牌 ✗✗（2026-09-30 实测有 **7 只** ✓）；
+        - 缺 `volume` 列 / 取值异常 ⇒ **不算停牌** ✓（宁可放过，不误杀 ✗✓ —— 与"缺数据⇒放行"的
+          辅助排除取向一致 ✓）。
+
+        Args:
+            row: 单行（`pandas.Series` ✓ 或 dict ✓）
+        Returns:
+            True = 疑似停牌兜底 ✓
+        """
+        try:
+            keys = list(row.index) if hasattr(row, 'index') else list(row.keys())
+            if 'volume' not in keys:
+                return False
+            vol = row['volume']
+            if vol is None:
+                return False
+            return float(vol) <= 0
+        except (TypeError, ValueError):
+            return False
+
     def _is_stock_suspended(self, stock_code: str, current_date: str) -> bool:
         """
         检查股票是否在指定日期停牌
@@ -639,10 +694,18 @@ class StrategyRunner:
         # 方法1：从缓存中检查（如果缓存中有该股票的数据）
         if stock_code in self.stock_filtered_cache:
             df = self.stock_filtered_cache[stock_code]
-            # 检查是否有 current_date 当日的数据
-            dates = df['date'].unique()
-            return current_date not in dates
-        
+            # ★★【2026-10-08 用户要求 ✓】判据与回测 `_has_trading_data_on_date` **逐条对齐** ✗→✓
+            #   ① **当日无 K 线行** ⇒ 停牌 ✓（本项目数据下的**实际形态** ✓：停牌日**整行缺失** ✓
+            #      —— 实测 `002813` @2026-09-30 / @2026-09-25 **各 0 行** ✓）；
+            #   ② **当日行 `volume<=0`** ⇒ 视为"停牌兜底行" ✓（**防御** ✓：当前数据该形态 0 行 ✓，
+            #      数据源一旦变更即可挡住 ✓）；
+            #   ⚠️ **绝不判"四价全同"** ✗✓ —— 实测 2026-09-30 有 **7 只**四价全同但 `volume>0` ✓
+            #      它们是**一字板**（真实行情 ✓）⇒ 判了会**误杀真实买卖点** ✗✗。
+            _rows = df[df['date'] == current_date]
+            if _rows.empty:
+                return True
+            return self._is_suspended_row(_rows.iloc[0])
+
         # 方法2：从数据库查询当日是否有K线
         try:
             # 数据库代码无 .SZ/.SH 后缀，需去除
@@ -651,8 +714,9 @@ class StrategyRunner:
             df = self.db_manager.read_stock(db_code, start_date=current_date, end_date=current_date)
             if df is None or df.empty:
                 return True  # 无当日数据，视为停牌
-            
-            return False  # 有当日数据，正常交易
+
+            # ★① 同口径 ✓：当日行若为"停牌兜底行"（`volume<=0` ✓）⇒ 仍视为停牌 ✓
+            return self._is_suspended_row(df.iloc[0])
             
         except Exception as e:
             logger.debug(f"检查股票 {stock_code} 停牌状态失败: {str(e)}")
@@ -690,7 +754,9 @@ class StrategyRunner:
                 lookback_keys = [
                     'lookback_days', 'pattern_days', 'limit_up_lookback_days',
                     'high_drawdown_days',  # 超跌反弹：收盘价 vs 近 N 日最高价的回撤窗口
-                    'lowest_point_lookback_days', 'surge_lookback_days', 'uptrend_lookback_days'
+                    'lowest_point_lookback_days', 'surge_lookback_days', 'uptrend_lookback_days',
+                    # ★【2026-10-19 ✓】低位企稳策略：动量窗口 / 底分型回看 ✓
+                    'momentum_window', 'fractal_lookback_days', 'min_data_len',
                 ]
                 period_keys = ['ma_period', 'ma_short_period', 'ma_long_period', 'kdj_n',
                              'macd_short', 'macd_long', 'macd_signal', 'volume_ma_period']
@@ -964,6 +1030,47 @@ class StrategyRunner:
         
         return scored_stocks
     
+    def _inject_live_signal_day(self, cfg):
+        """★★【2026-10-07 ✓ 用户口径】实盘「**信号日当天**」时点口径注入 ✗→✓ ★★
+
+        用户时序定稿 ✓："**T 日出信号，T+1 实盘时按即时价格成交**" ✓
+        ⇒ 实盘决策发生在**信号日 T 收盘后** ✓ ⇒ 用 **T 当天收盘** 判 ADX/档位/九转 ✓
+          **不是前视** ✗✓（成交在次日 ✓）。
+
+        ⚠️ 为什么要有这个 helper ✗✓（本项目的血泪 ✓）：
+          "实盘口径"原先只在**买入执行**那一处**手写** ✗ ⇒ 新接入点（**选股/信号生成** ✓）
+           若各自再手写一遍 ✗ ⇒ **两处口径迟早分叉** ✗✗（曾真实发生过 ✗）。
+          ⇒ 新接入点**一律用本函数** ✓（**唯一实现** ✓）；执行阶段那处历史字面
+            由 `test_index_cap_signal_day.py` **既有守卫锁着** ✓（**故意不重构** ✗✓
+            —— 动了会破坏那条守卫，且属"无收益改动"✗）；
+            ⇒ 两处**等价性**由 `test_td9_filter.py::test_两处口径等价` **逐键锁死** ✓。
+
+        ★★【2026-10-08 用户口径 ✓】**目前暂无调用点** ✗→✓ ★★
+          用户原话 ✓："**九转过滤时机不对，应该在最后出信号之前验证，不应该影响入池**" ✓
+          ⇒ 唯一调用方（选股/入池阶段那块 ✗）**已删** ✓（见 `_select_and_score_stocks` 留档 ✓）
+          ⇒ 本函数**刻意保留** ✓：任何**新**的实盘决策点仍必须用它 ✓（防"再手写一遍 ⇒ 分叉"✗），
+            语义由 `test_td9_filter.py::test_helper不改入参且尊重显式` ✓ /
+            `test_两处口径等价` ✓ 继续锁着 ✓。
+
+        ⚠️ **尊重 yaml 显式值** ✗✓：yaml（顶层 ✓ 或 `backtest:` 节 ✓）一旦显式写了
+          `index_cap_use_signal_day` ⇒ **以它为准** ✓（想 A/B 回"前一根"⇒ 写 `false` ✓，免重启 ✓）。
+        ⚠️ 任何异常 ⇒ **原样返回** ✓（**绝不**因此阻断选股 ✓；也**绝不悄悄**改成"用当天"✗）。
+
+        Args:
+            cfg: 基础配置（通常 `self._load_engine_config()` ✓）
+        Returns:
+            **新 dict** ✓（不修改入参 ✗ ⇒ 调用方原配置不受污染 ✓）
+        """
+        try:
+            from trading.index_adx_filter import (
+                DEFAULT_CAP_USE_SIGNAL_DAY as _CAP_TODAY)
+            from utils.backtest_mode import is_explicit as _is_explicit
+            if not _is_explicit('index_cap_use_signal_day', None, cfg):
+                return {**(cfg or {}), 'index_cap_use_signal_day': _CAP_TODAY}
+        except Exception as _e:      # ⚠️ 注入失败 ⇒ 保持"前一根"口径 ✓（不阻断 ✓）
+            logger.debug(f'注入"实盘信号日当天"口径失败（保持前一根 ✓）：{_e}')
+        return dict(cfg or {})
+
     def _select_and_score_stocks(self, strategy_name: str, current_date: str, score_threshold: int = 60) -> List[Dict]:
         """执行选股、评分、筛选，得到候选股票池
         
@@ -1042,6 +1149,28 @@ class StrategyRunner:
 
         candidate_stocks = filter_candidates(scored_stocks, score_threshold, _simplified,
                                              mode=_mode)
+
+        # ★★★★【2026-10-08 用户口径 ✓】**九转过滤只判"出不出信号"，不判"入不入池"** ✗→✓ ★★★★
+        #   用户原话 ✓（实测报障 ✓，日志原文 ✓ 2026-10-08 19:47 ✓）：
+        #     `【九转过滤】... ⇒ **不入池、不出信号** ✗`
+        #     ⇒ "**九转过滤时机不对，应该在最后出信号之前验证，不应该影响入池**" ✓
+        #
+        #   ⚠️ 因此**删掉**了 2026-10-07 加在此处的那一整块 ✗（历史留档 ✓，勿再加回来 ✗）：
+        #     · 那块让九转**改写候选**✗ ⇒ 被拒个股**连池都进不去** ✗ —— 但九转是
+        #       "**买不买**"的判据 ✓，**不是**"能不能进候选池"的资格 ✗（用户定稿 ✓）；
+        #     · 更严重 ✗：**与回测口径不一致** ✗✓ —— 回测两处
+        #       （`backtest_engine` ✓ / `regime_backtest_engine` ✓）**从不在选股/入池阶段
+        #       判九转** ✓，一律只在**买入循环内**判 ✓ ⇒ 实盘多拦一处 ⇒ **两边选出的池不同** ✗；
+        #     · 删掉后 ✓：入池**只由选股/入池规则**决定 ✓（`filter_candidates` ✓），
+        #       九转**只在** `_execute_buy_operations`（= **最后出买入信号之前** ✓）拦 ✓
+        #       ⇒ 用户 10-07 那条"**拒绝的个股不出信号**"✓ **依旧成立** ✓✓，
+        #       而"**不影响入池**"✓ 也成立 ✓（被拒者**留在池中** ✓ ——
+        #       它次日若九转回落会自动恢复可买 ✓，而不是被永久踢出 ✗）。
+        #   ⚠️ 守卫 ✓：`test_td9_filter.py::TestLiveSignalStageTiming` 锁死
+        #     "**本函数（选股/入池）内不得出现九转闸门**" ✗✓（防有人再加回来 ✗）；
+        #     `_inject_live_signal_day` 自此**暂无调用点** ✓（保留：任何**新**的实盘决策点
+        #     都必须用它 ✓，防"再手写一遍 ⇒ 口径分叉"✗）。
+
         logger.info("【入池规则】" + (
             '`direct`（**直通入池** ✓）：策略选出**全部入池** ✓（无评分 ✗、无一票否决 ✗）'
             if _mode == 'direct' else
@@ -1243,9 +1372,22 @@ class StrategyRunner:
         prev_date_str = prev_date.strftime('%Y-%m-%d') if isinstance(prev_date, datetime.datetime) else prev_date
         
         # 获取资金流向规则配置
-        fund_flow_enabled = getattr(self, '_fund_flow_rules', {}).get('is_enabled', True)
+        # ★★【2026-10-10 用户要求 ✓】**默认不启用** ✗→✓（与回测**同一份配置、同一默认** ✓）
+        #   用户原话 ✓："**现在回测和实盘的股票池移除检查，去除资金流向检查。**"
+        #   ⚠️ 默认值由 `True` 改为 `False` ✗✓：配置缺失/损坏时也**不再**启用 ✓
+        #     （否则会"静默又开回来"✗，与回测口径分裂 ✗）。
+        fund_flow_enabled = getattr(self, '_fund_flow_rules', {}).get('is_enabled', False)
         fund_flow_min_hold_days = getattr(self, '_fund_flow_rules', {}).get('min_hold_days', 1)
         
+        # ★★【2026-10-08 用户口径 ✓】**排序已从"移除检查"挪到买入/加仓路径** ✗→✓ ★★
+        #   ⚠️ 事故复盘 ✗✓（用户两次追问 ✓："排序到底接进实盘了吗" ✓ —— 答案：**没有** ✗）：
+        #     这里**曾经**调过池排序 ✓，但"移除检查"**不是买入路径** ✗
+        #     ⇒ 实盘买票时仍吃**池内物理顺序** ✗ ⇒ **K2 在实盘等于没生效** ✗✓；
+        #     更糟 ✗：一旦当天有票被移除 ⇒ `remaining` 恰好是"**排过序**的顺序"✗
+        #     ⇒ 池顺序会**随"当天有没有移除"而变** ✗（前后不一致 ✗✓）。
+        #   ⇒ 现在 ✓：**排序只此一处**（`_reorder_pool_for_buy` ✓ = 唯一入口 ✓，
+        #     由 `run_strategies_batch` 在**保存池/买入之前**调一次 ✓）；
+        #     本函数**只做过滤** ✗✓ ⇒ **保持池原来的顺序** ✓（前端看到的池顺序稳定 ✓）。
         for candidate in self.buy_candidate_pool:
             stock_code = candidate['stock']['stock_code']
             stock_name = candidate['stock']['stock_name']
@@ -1429,8 +1571,12 @@ class StrategyRunner:
                     keep_reasons.append(f'趋势OK')
                 else:
                     keep_reasons.append(f'数据不足{len(trend_df)}天<20，跳过趋势检查')
-                if not fund_flow_reason:
-                    keep_reasons.append(f'资金流向OK')
+                # ★【2026-10-10 用户要求 ✓】资金流检查已默认关闭 ⇒ **不得**再打"资金流向OK"✗
+                #   （否则日志会让人以为"查过了、没问题"✗ —— 实际是**根本没查** ✓）
+                if not fund_flow_enabled:
+                    pass          # 关闭时不进 keep_reasons ✓（保持"保留原因"只列真正查过的项 ✓）
+                elif not fund_flow_reason:
+                    keep_reasons.append('资金流向OK')
                 logger.info(f"【保留】{stock_code} {stock_name}: 持{hold_days}日, {', '.join(keep_reasons)}")
         
         if removed:
@@ -1593,6 +1739,18 @@ class StrategyRunner:
             default_config['take_profit_threshold'] = backtest_config.get('take_profit', 15) / 100
             default_config['stop_loss_threshold'] = backtest_config.get('stop_loss', -5) / 100
             logger.info(f"从回测配置获取止盈止损: take_profit={backtest_config.get('take_profit', 15)}%, stop_loss={backtest_config.get('stop_loss', -5)}%")
+            # ★★【2026-10-09 用户要求 ✓】**持仓过期天数也必须带过来** ✗→✓
+            #   用户原话 ✓："**a，持有天数需要生效**" ✓
+            #   ⚠️ 这是**二级断点** ✗✓：`resolve_position_expire_hold_days()` 回落的是
+            #     `hold_period` ✓，而本方法此前**只搬了止盈 / 止损** ✗
+            #     ⇒ `self.config['hold_period']` 永远是 `_DEFAULT_CONFIG` 里的 **10** ✗
+            #     ⇒ 前端「持有天数」**即使引擎侧能回落、也到不了实盘** ✗✓（两处都要通 ✓）。
+            #   · 本键**在** `_get_backtest_config()` 的返回里 ✓（它在 `_DEFAULT_CONFIG` ✓
+            #     且会被 yaml `backtest:` 节覆盖 ✓）⇒ 直接搬 ✓ 即可 ✓。
+            if backtest_config.get('hold_period') is not None:
+                default_config['hold_period'] = backtest_config['hold_period']
+                logger.info(f"从回测配置获取持仓过期天数: "
+                            f"hold_period={backtest_config['hold_period']} 天 ✓")
         
         return default_config
     
@@ -1621,6 +1779,29 @@ class StrategyRunner:
         'stop_loss': -5,
         'take_profit': 15,
         'hold_period': 10,
+        # ★★【2026-10-09 用户要求 ✓】**移动止损「回撤比例」** ✗→✓（前端可设 ✓）
+        #   用户原话 ✓："**将移动止损的比例做成参数，可以在前端设置**" ✓
+        #   ⚠️⚠️ **必须登记在这里** ✗✓：`_get_backtest_config()` 的 yaml 覆盖循环是
+        #     `for key in list(result.keys())` ✗ ⇒ 只覆盖**本字典里已有的键** ✗✓
+        #     ⇒ 不登记 ⇒ yaml 里写了也**传不到实盘** ✗（实盘永远按 8% 跑 ✗）。
+        #   · 默认 **8** ✓（= 改动前的隐式默认 ✓ ⇒ **零行为变化** ✗✓）
+        'trailing_drawdown_pct': 8,
+        # ★★【2026-10-12 用户要求 ✓】**移动止损「两档 + 缓冲带」3 键** ✗→✓ ★★
+        #   用户原话 ✓："**现有三档，建议简化为 2 档，中间设置缓冲带**" ✓
+        #     ＋ "**基础移动止损和放宽移动止损，分两种档**" ✓
+        #   ⚠️ **必须在此登记** ✗✓ —— 本字典是 `_get_backtest_config()` 的
+        #     "**只覆盖已有键**"白名单 ✓（见上面那段血泪注释 ✓）：
+        #     不登记 ⇒ yaml 里写了 `trailing_mode: adx_scaled` 也**传不到实盘** ✗
+        #     ⇒ 实盘**永远按 `fixed` 跑** ✗✓（最难发现的一类"以为改了其实没改"✗）；
+        #   · 默认值 ✓ 与 `trading/trailing_stop.py` 的 `DEFAULT_*` **逐字一致** ✓
+        #     （`fixed` / **1.5** / **True** ✓ ⇒ 不写 yaml 也是同一口径 ✓）。
+        #   · ★【2026-10-12 ✓】**保持端方向口径** ✓：`trailing_adx_wide_hold_bull`
+        #     （`true` = `dir=上升` ∨ 多头 ✓；`false` = 只认上升 ✓）；
+        #     ⚠️ 旧的 `trailing_adx_wide_exit_adx`（缓冲带下沿 20 ✓）**已整体删除** ✗
+        #     （用户："**不需要 adx<20 的缓冲**…" ✓ ⇒ 保持门槛 = 进入阈值 `index_cap_high_adx` ✓）。
+        'trailing_mode': 'fixed',
+        'trailing_adx_k_wide': 1.5,
+        'trailing_adx_wide_hold_bull': True,
         'support_level_method': 'ma20',
         'timing_strategy': 'support',
         'temp_limit_mode': 'both'
@@ -1739,7 +1920,8 @@ class StrategyRunner:
         'mode': 'open',               # open=T日收盘价（原行为） | ma_limit=均线委托价
         'ma_period': 5,               # 委托价基准均线周期（5日线）
         'ma_source': 'close',         # 均线计算所用价格字段
-        'slippage': 0.005,            # 滑点 0.5%（买入取不利方向，即更贵）
+        # ★【2026-10-07 用户口径 ✓】**全仓滑点统一 0.3%** ✗→✓（原 0.005 ✗）
+        'slippage': 0.003,            # 委托价滑点 0.3%（买入取不利方向，即更贵）
         'min_periods': 5,             # 均线有效所需最小样本数
     }
     
@@ -1771,7 +1953,7 @@ class StrategyRunner:
         ma_period = int(cfg.get('ma_period', 5))
         ma_source = cfg.get('ma_source', 'close')
         min_periods = int(cfg.get('min_periods', ma_period))
-        slippage = float(cfg.get('slippage', 0.005))
+        slippage = float(cfg.get('slippage', 0.003))   # ★ 兜底同"统一 0.3%" ✓
         
         # 实盘基准：信号在 T 日盘后生成（T 日已收盘），五日线按【截至 T 日收盘】计算，
         # 含当日不构成前视。
@@ -2869,20 +3051,44 @@ class StrategyRunner:
             # exec_date = 信号日(T日)的下一个交易日(T+1日)，PTrade直接与当日比较即可，无需自行计算交易日
             csv_columns = [
                 'exec_date', 'symbol', 'side', 'order_volume', 'order_price', 
-                'price_type', 'strategy_name', 'signal_id'
+                'price_type', 'strategy_name', 'signal_id',
+                # ★【2026-10-08 用户口径 ✓】新增 `trade_type` ✓：`'add'` = **加仓** ✓
+                #   PTrade 侧据此 **跳过涨跌幅检测** ✓ 并**按"当前价+滑点"委托** ✓
+                #   （用户原话 ✓："实盘的在ptrade侧处理，对于加仓信号，**不做涨跌幅检测**，
+                #     直接委托**当前价+滑点**" ✓）；老文件无该列 ⇒ PTrade 按**首仓** ✓ 向后兼容 ✓。
+                'trade_type'
             ]
 
             # 处理信号数据
             csv_data = []
+            # ★【2026-10-08 加固 ✓】**方向未识别**条数 ✗→✓（原先是静默丢失 ✗）
+            unknown_side_count = 0
             for signal in signals:
                 stock_code = signal.get('stock_code', '')
                 # 确保股票代码带市场后缀（SS/SZ，PTrade 格式）
                 symbol = self._format_stock_code(stock_code)
                 
-                # 转换交易类型：buy/sell
+                # 转换交易类型：buy/sell（★ 加固 ✓：走**纯函数**，见 `_ptrade_csv_side` ✓）
                 # 优先使用 signal_type 字段判断买卖方向
                 signal_type = signal.get('signal_type', signal.get('trade_type', ''))
-                side = 'buy' if signal_type in ('buy', 'buy_open', 'first', 'add') else 'sell' if signal_type in ('sell', 'sell_close', 'strategy_sell', 'take_profit', 'trailing_stop', 'stop_loss', 'position_expire') else ''
+                side = _ptrade_csv_side(signal_type)
+                if not side:
+                    # ★★【2026-10-08 加固 ✓】**未识别方向 ⇒ 显式告警 + 计数** ✗→✓ ★★
+                    #   ⚠️ 绝不静默 ✗✓：这种行若静默写出 `side=''`，PTrade 侧
+                    #     **既不卖也不买、还不计数** ✗ ⇒ 表现为"信号凭空少几条"✗（加固根因 ✓）。
+                    unknown_side_count += 1
+                    logger.warning(
+                        f"【PTrade CSV】信号 "
+                        f"{signal.get('id', signal.get('signal_id', ''))} "
+                        f"code={stock_code} 的 signal_type={signal_type!r} **未识别** ✗ "
+                        f"⇒ 该行 side 为空，PTrade 侧会**跳过** ✗（请查信号生成端取值 ✓）")
+                # ★ `trade_type` 列 ✓：加仓 `'add'` ✓ / 卖出 `'sell'` ✓ / 其余 `'first'` ✓
+                #   ⚠️ 判加仓**两个字段都看** ✗✓（`signal_type` 与 `trade_type` 都可能携带 ✓，
+                #     实测两种写法在不同路径下都出现过 ✓ ⇒ 取"任一命中"✓，不赌单一字段 ✗）。
+                _tt = str(signal.get('trade_type') or '').lower()
+                _st = str(signal_type or '').lower()
+                csv_trade_type = ('add' if ('add' in (_tt, _st)) else
+                                  ('sell' if side == 'sell' else 'first'))
                 
                 # 获取信号中的价格和收盘价
                 signal_price = signal.get('price', 0)
@@ -2916,7 +3122,8 @@ class StrategyRunner:
                     'order_price': round(order_price, 2),
                     'price_type': price_type,
                     'strategy_name': signal.get('strategy_name', ''),
-                    'signal_id': signal.get('id', signal.get('signal_id', ''))
+                    'signal_id': signal.get('id', signal.get('signal_id', '')),
+                    'trade_type': csv_trade_type,
                 }
                 csv_data.append(csv_row)
             
@@ -2930,7 +3137,10 @@ class StrategyRunner:
                 writer.writeheader()
                 writer.writerows(csv_data)
 
-            logger.info(f"PTrade 股票信号 CSV 已保存到: {pt_csv_file} ({len(csv_data)} 条)")
+            logger.info(f"PTrade 股票信号 CSV 已保存到: {pt_csv_file} ({len(csv_data)} 条)"
+                        + (f"；⚠️ 其中 **{unknown_side_count} 条方向未识别** ✗"
+                           f"（`side` 为空 ⇒ PTrade 侧会**跳过** ✗，请查信号生成端 ✓）"
+                           if unknown_side_count else ""))
 
             # 保存 CSV 路径，供上层编排器报告使用
             signal_csv_path = str(pt_csv_file)
@@ -4041,6 +4251,8 @@ class StrategyRunner:
             'ResistanceBreakoutStrategy': '阻力位突破策略',
             'MainUptrendDipBuyStrategy': '主升低吸策略',
             'NewStockDrawdownStrategy': '次新腰斩策略',
+            # ★【2026-10-19 补登记 ✓】低位企稳策略（原缺 ✗ ⇒ 实盘日志/信号表显示类名 ✗）
+            'LowStabilizeStrategy': '低位企稳策略',
             'MultiPartyCannonStrategy': '多方炮策略',
             'MorningStarStrategy': '启明星策略',
             'TrendStartStrategy': '趋势起点策略',
@@ -4299,7 +4511,12 @@ class StrategyRunner:
             
             # 获取持仓过期配置（提高资金利用率）
             enable_position_expire = self.config.get('enable_position_expire', True)
-            position_expire_hold_days = self.config.get('position_expire_hold_days', 10)
+            # ★★【2026-10-09 用户要求 ✓】与**回测同一解析口** ✗→✓（单一真源 ✓）
+            #   （原来写死 `self.config.get('position_expire_hold_days', 10)` ✗ ⇒
+            #     前端「持有天数」**到不了实盘** ✗；现：显式键优先 ⇒ 回落
+            #     `hold_period`（= 前端 ✓）⇒ 兜底 10 ✓）
+            from utils.backtest_mode import resolve_position_expire_hold_days as _res_pe
+            position_expire_hold_days = _res_pe(self.config)
             position_expire_return_threshold = self.config.get('position_expire_return_threshold', 5) / 100  # 转换为小数
             
             # 遍历持仓股票（跳过持仓为0的空仓位，避免对已清仓股票生成卖出信号）
@@ -4342,8 +4559,45 @@ class StrategyRunner:
                 enable_trailing_stop = self.config.get('enable_trailing_stop', True)
                 base_stop_level = -6  # 基础止损固定为-6%
                 trailing_trigger_threshold = 5  # 触发移动止损的最低收益率
-                # 移动止损自最高价的回撤比例(%，默认8；设为 6 可更早锁定盈利)
+                # ★★【2026-10-09 用户要求 ✓】**回撤比例已是「前端可设的参数」** ✗→✓
+                #   · 键 ✓：`trailing_drawdown_pct`（%，**默认 8** ✓）——
+                #     前端「回测配置」页「移动止损回撤比例」✓
+                #     ⇒ 写进 `config/backtest_engine_config.yaml` 的 `backtest:` 节 ✓
+                #     ⇒ 实盘由 `_get_backtest_config()` 读出（yaml 覆盖 ✓）⇒ 本行取到 ✓；
+                #   · 设为 **6** ⇒ 更早锁定盈利 ✓；调大 ⇒ 给趋势更多空间 ✓；
+                #   ⚠️ 与回测**同一份** ✓（`backtest_engine._process_sell(config)` ✓，
+                #     经 `merge_backtest_defaults` 并入同一 yaml 键 ✓）
+                #   ⚠️ 相邻两个数**仍是硬编码** ✗✓（`base_stop_level=-6%` / 触发阈值 `5%`）——
+                #     本次**只**把「回撤比例」做成参数 ✓（用户口径 ✓），未动那两个 ✗。
                 trailing_drawdown_pct = self.config.get('trailing_drawdown_pct', 8)
+
+                # ★★【2026-10-10 用户要求 ✓】**回撤比例可按大盘 ADX 分档缩放** ✗→✓ ★★
+                #   用户原话 ✓："**建议先简化，只根据 adx 分档**" ✓
+                #     （=`doc/移动止损动态化方案设计说明书.md` §5.3 ✓；`atr`/`atr_adx`
+                #       两档本次**不做** ✗ ✓）
+                #   ★ **与回测同一实现** ✓（`trading/trailing_stop.py` ✓ 单一真源 ✓）
+                #     ⇒ 不可能出现"回测按一档、实盘按另一档"✗。
+                #   ★ **实盘时点 = 信号日当天 T** ✗✓（与上面同规矩 ✓）：复用**既有唯一助手**
+                #     `_inject_live_signal_day()` ✓（**不手写第 4 份注入** ✗✓ —— 那正是
+                #     本函数 docstring 里写过的血泪 ✗）。
+                #   ⚠️ 缺省 `trailing_mode` = **`fixed`** ✓ ⇒ `_eff_drawdown_pct` **恒等于**
+                #     基值 ✓ ⇒ **本改动零行为变化** ✓✓（且 `fixed` 档**不查库** ✗）。
+                #   ⚠️ 任何异常 ⇒ **回落基值** ✓（绝不因取档失败而放大/收紧风险 ✗）。
+                _eff_drawdown_pct = trailing_drawdown_pct      # 默认 = 基值 ✓（旧行为 ✓）
+                _ts_info = None
+                _ts_describe = None
+                try:
+                    from trading.trailing_stop import describe as _ts_describe
+                    # ★【2026-10-12 评审 B3 ✓】实盘**只许用** `for_live()` ✓
+                    #   （它内部**显式**传 `backtest=False` ✓ —— 主函数已取消默认值 ✓，
+                    #    避免"谁忘了传就前视"✗）。
+                    from trading.trailing_stop import for_live as _ts_pct
+                    _ts_info = _ts_pct(trailing_drawdown_pct, trade_date,
+                                       self._inject_live_signal_day(self.config))
+                    _eff_drawdown_pct = _ts_info.get('pct', trailing_drawdown_pct)
+                except Exception as _e:
+                    logger.warning(f'移动止损 ADX 分档不可用 ⇒ 回落基值 '
+                                   f'{trailing_drawdown_pct}% ✓: {_e}')
 
                 # 移动止损：直接基于持仓期K线(持久化数据库)最高价计算
                 # 先确定持仓期K线来源：优先持久化数据库(建仓日到当日)，缺数据兜底用近期数据
@@ -4369,20 +4623,85 @@ class StrategyRunner:
                     data_source = 'excluded_buy_day'
 
                 # 调用通用移动止损计算(含最高价/最高收益率/止损价)，便于单元测试
+                # ⚠️ 第 4 个参数传**实际使用**的比例 ✗✓（`fixed` 档 ⇒ 与基值**恒等** ✓
+                #   ⇒ 旧调用点行为逐字不变 ✓）；判定价仍是 `current_price`（T 日 ✓ 同源 ✓）。
                 stop_price, current_stop, highest_price, highest_price_return = \
                     self._calc_trailing_stop(buy_price, current_price, holding_df,
                                              enable_trailing_stop, base_stop_level,
                                              trailing_trigger_threshold,
-                                             trailing_drawdown_pct)
+                                             _eff_drawdown_pct)
 
-                logger.debug(f"  移动止损: 买入价={buy_price:.2f}, 最高价={highest_price:.2f}, 当前价={current_price:.2f}, 最高收益率={highest_price_return:.2f}%, 止损价={stop_price:.2f}(回撤{trailing_drawdown_pct}%), 数据来源={data_source}")
+                # ★★【2026-10-09 用户要求 ✓】**加仓标的专属止损**（**叠加** ✓）✗→✓ ★★
+                #   用户原话 ✓："…发生过**加仓**的标的，如果**收益<0**，或者**从高点回落>5%**，
+                #     即触发止损。" ✓
+                #   · **与回测同一实现** ✓（`trading.add_stop_rule` ✓ ⇒ 不会两处漂移 ✗）；
+                #   · **判定价** ✓ = `current_price`（T 日价 ✓，与移动止损**同源** ✓）；
+                #   · **收益口径** ✓ = `profit_rate × 100`（% ✓ —— 实盘既有口径**不含成本** ✓，
+                #     与回测的含成本 `return_rate` 各自沿用各自既有口径 ✓，见模块 docstring ✓）；
+                #   · ★【2026-10-09 用户口径 ✓】**参照高点 = 最后一次加仓后的最高点，
+                #     含加仓当天** ✗→✓ ⇒ 窗口 = **[last_add_date, trade_date] 闭区间** ✓
+                #     （**两端都含** ✓；实盘 T 日收盘后运行 ✓ ⇒ 含当日 ✓，与判定价同源 ✓）；
+                #   ⚠️ `last_add_date` 缺失（账本未同步 ✗）/ 区间内无数据 ⇒
+                #     **不做这条回撤判定** ✗✓（★ 用户 2026-10-09 明确 ✓：
+                #     "**读不到加仓日就不做这条回撤判定**"✓；**不退回**任何猜测口径 ✗）；
+                #   ⚠️ 此时 **"收益<0"分支照常生效** ✓（**不依赖**加仓日 ✓）；
+                #   ⚠️ 口径**唯一实现** = `trading.add_stop_rule.reference_high()` ✓（与回测共用 ✓）。
+                _ref = (reference_high(holding_df, position.get('last_add_date'),
+                                       trade_date)
+                        if add_stop_applicable(position.get('add_count', 0), self.config)
+                        else {'high': None, 'source': 'n/a'})
+                _asg = add_position_stop_gate(
+                    return_rate=profit_rate * 100,
+                    highest_price=_ref['high'],
+                    judge_price=current_price,
+                    add_count=position.get('add_count', 0),
+                    config=self.config)
+
+                # ★【2026-10-10 ✓】**逐笔留痕** ✓：把"模式 / 档位 / 倍率 / 前后比例"打进日志 ✓
+                #   （这样复盘时一眼能看出**这一笔**用的是哪一档 ✓ —— 而不是只看到基准 8% ✗）；
+                #   ★【2026-10-12 用户要求 ✓】"**日志中打出当日适用的移动止损比例**" ✓
+                #     ⇒ `describe()` 三档**统一**以 `⇒ 回撤 X%` 收尾 ✓：
+                #       `fixed` ⇒ `模式=fixed ✓ ⇒ 回撤 8% ✓`（**旧文案只有"模式=fixed ✓"** ✗）；
+                #       基础 ⇒ `… ⇒ 回撤 8% ✓`；放宽 ⇒ `… ⇒ 回撤 8% → 12% ✓` ✓。
+                #   ⚠️ 本行下方 debug 另有 `(回撤{_eff_drawdown_pct}%)` ✓（两处同源 ✓）。
+                _ts_note = (_ts_describe(_ts_info)
+                            if (_ts_describe and _ts_info) else '')
+                logger.debug(f"  移动止损: 买入价={buy_price:.2f}, 最高价={highest_price:.2f}, 当前价={current_price:.2f}, 最高收益率={highest_price_return:.2f}%, 止损价={stop_price:.2f}(回撤{_eff_drawdown_pct}%), 数据来源={data_source} [{_ts_note}]")
                 # ========== 移动止损逻辑结束 ==========
 
                 # 记录择时信号详情
                 stock_name = position['stock_name']
                 
                 # 生成卖出信号
-                if timing_result.is_sell or profit_rate >= take_profit_threshold or profit_rate <= current_stop:
+                # ★★【2026-10-10 用户要求 ✓】**板块拥挤度卖出**（分位 **> 99%** ✓）★★
+                #   用户原话 ✓："某板块拥挤度**>99**时，**卖出**对应板块标的。……
+                #     **实盘在信号中处理**。" ✓
+                #   · 对象 ✓：科创板 / 创业板持仓 ✓（其余票**不适用** ✓）；
+                #   · ⚠️ 时点口径 ✓：与**买入侧**（本文件 `_execute_buy_operations`
+                #     `:5007-5029` ✓）**逐字同一套** ✗✓ —— 实盘 = **信号日 T 当天收盘** ✓
+                #     （盘后跑 ✓，与"T 日出信号 → T+1 成交"一致 ✓）；回测 = **T-1** ✓
+                #     （`backtest_gate_config()` 钉死 ✓）⇒ **两处必须同源** ✗✓
+                #     （漂移会变成"回测卖了、实盘没卖"✗ = 本项目大忌 ✓）；
+                #   · ⚠️ **缺数据 ⇒ 不卖** ✗✓（缺数据 ≠ 拥挤 ✓ —— 绝不凭"没数据"✗ 砍仓 ✓）；
+                #   · ⚠️ 优先级 ✓：排在**止盈 / 止损 / 加仓标的止损之后** ✓
+                #     （止损更紧急 ⇒ 优先归因 ✓），**固定止损兜底之前** ✓。
+                from trading.index_adx_filter import (
+                    SELL_TYPE_BOARD_CROWDING as _CROWD_TYPE,
+                    board_crowding_should_sell as _crowd_sell_fn)
+                _sell_cfg = self._load_engine_config()
+                try:
+                    from trading.index_adx_filter import (
+                        DEFAULT_CAP_USE_SIGNAL_DAY as _CAP_TODAY)
+                    from utils.backtest_mode import is_explicit as _is_explicit
+                    if not _is_explicit('index_cap_use_signal_day', None, _sell_cfg):
+                        _sell_cfg = {**_sell_cfg,
+                                     'index_cap_use_signal_day': _CAP_TODAY}
+                except Exception as _e:      # ⚠️ 注入失败 ⇒ 保持 T-1 ✓（绝不因此阻断 ✓）
+                    logger.debug(f'注入"实盘 T 日口径"失败（保持 T-1 ✓）：{_e}')
+                _crowd_sell = _crowd_sell_fn(stock_code, trade_date, _sell_cfg)
+                if (timing_result.is_sell or profit_rate >= take_profit_threshold
+                        or profit_rate <= current_stop or _asg['stop']
+                        or _crowd_sell['sell']):
                     # 确定卖出原因
                     if timing_result.is_sell:
                         reason = timing_result.message
@@ -4390,23 +4709,41 @@ class StrategyRunner:
                     elif profit_rate >= take_profit_threshold:
                         reason = f'止盈 (收益率: {profit_rate*100:.2f}%)'
                         signal_type = 'take_profit'
+                    elif _asg['stop']:
+                        # ★【2026-10-09 ✓】加仓标的止损 ✓ —— **独立留痕** ✗✓
+                        #   （排在"止盈"之后、"移动止损"之前 ✓：本规则阈值 5% 通常**先于**
+                        #    移动止损的 8% 触发 ✓ ⇒ 标成 `add_stop` 才**看得出是本规则生效** ✓）
+                        reason = (f"【加仓标的止损】{_asg['reason']}"
+                                  f"（参照高点来源={_ref['source']}）")
+                        signal_type = SELL_TYPE_ADD_STOP
                     elif enable_trailing_stop and current_stop > stop_loss_threshold:
                         reason = f'移动止损 (最高收益率: {highest_price_return:.2f}%, 当前收益率: {profit_rate*100:.2f}%, 止损线: {current_stop*100:.2f}%)'
                         signal_type = 'trailing_stop'
+                    elif _crowd_sell['sell']:
+                        # ★★【2026-10-10 用户要求 ✓】板块拥挤度卖出 ✓（> 99% ✓）
+                        #   —— **独立留痕** ✗✓（`sell_type='board_crowding'` ✓ ⇒ 复盘一眼可辨 ✓，
+                        #     不会与 `strategy_sell` / `stop_loss` 混淆 ✓）
+                        reason = f"【拥挤度卖出】{_crowd_sell['reason']}"
+                        signal_type = _CROWD_TYPE
                     else:
                         reason = f'止损 (收益率: {profit_rate*100:.2f}%)'
                         signal_type = 'stop_loss'
                     
                     # 计算止损价
-                    stop_price = (highest_price * (1 - trailing_drawdown_pct / 100)
+                    # ★【2026-10-10 ✓】**第 3 处消费点必须与判定同源** ✗✓：
+                    #   本处是"止损价 + 止损方式说明"的**重算** ✗ ⇒ 若仍用基值
+                    #   `trailing_drawdown_pct` ✗ ⇒ 会出现"**信号按 12%、日志按 8%**"✗
+                    #   这类**假一致** ✗（本项目最难查的一类 ✓）⇒ 一律改用 `_eff_drawdown_pct` ✓。
+                    stop_price = (highest_price * (1 - _eff_drawdown_pct / 100)
                                   if enable_trailing_stop and highest_price_return >= trailing_trigger_threshold
                                   else buy_price * (1 + current_stop))
                     
                     # 构建止损方式说明
                     if enable_trailing_stop and highest_price_return >= trailing_trigger_threshold:
                         stop_method = (f"移动止损(最高价{highest_price:.2f}×"
-                                       f"{100 - trailing_drawdown_pct:.0f}%="
-                                       f"{highest_price * (1 - trailing_drawdown_pct / 100):.2f})")
+                                       f"{100 - _eff_drawdown_pct:.0f}%="
+                                       f"{highest_price * (1 - _eff_drawdown_pct / 100):.2f}"
+                                       + (f" | {_ts_note}" if _ts_note else '') + ")")
                     else:
                         stop_method = f"固定止损({base_stop_level}%)"
                     
@@ -4445,14 +4782,23 @@ class StrategyRunner:
                 else:
                     # 没有卖出信号，记录日志
                     # 计算止损价格（参考回测引擎逻辑）
-                    stop_price = (highest_price * (1 - trailing_drawdown_pct / 100)
+                    # ★★【2026-10-12 用户/评审指出 ✓】这是**第 4 处**消费点 ✗→✓ ★★
+                    #   ⚠️ 原先此处仍用**基值** `trailing_drawdown_pct` ✗ ⇒ 在 `adx_scaled`
+                    #     下会与上面三处**不一致** ✓，而且它算出的 `stop_price` 会被
+                    #     `position['stop_loss_price']` **落库/给前端看** ✗✗
+                    #     ⇒ 症状 = "**信号按 12%、账本里的止损价按 8%**"✗
+                    #       （本项目最忌讳的"**假一致**"✗，且会一直留在账本里 ✗）。
+                    #   ⇒ 一律改用 `_eff_drawdown_pct` ✓（与判定、`_calc_trailing_stop`、
+                    #     信号路径文案**四处同源** ✓）；`_ts_note` 也一并带上 ✓（可归因 ✓）。
+                    stop_price = (highest_price * (1 - _eff_drawdown_pct / 100)
                                   if enable_trailing_stop and highest_price_return >= trailing_trigger_threshold
                                   else buy_price * (1 + current_stop))
                     # 构建止损方式说明
                     if enable_trailing_stop and highest_price_return >= trailing_trigger_threshold:
                         stop_method = (f"移动止损(最高价{highest_price:.2f}×"
-                                       f"{100 - trailing_drawdown_pct:.0f}%="
-                                       f"{highest_price * (1 - trailing_drawdown_pct / 100):.2f})")
+                                       f"{100 - _eff_drawdown_pct:.0f}%="
+                                       f"{highest_price * (1 - _eff_drawdown_pct / 100):.2f}"
+                                       + (f" | {_ts_note}" if _ts_note else '') + ")")
                     else:
                         stop_method = f"固定止损({base_stop_level}%)"
                     
@@ -4537,6 +4883,110 @@ class StrategyRunner:
         
         return sell_signals
     
+    def _reorder_pool_for_buy(self, signal_date) -> List[Dict]:
+        """★★【2026-10-08 用户需求 ✓ REQ-2026-008】**池排序唯一入口（就地重排）** ✗→✓ ★★
+
+        ⚠️ 为什么单独抽一个口 ✗✓（**用户三次追问取证** ✓）：
+          ① "池排序到底接进实盘了吗" ✗ —— 实测**没有** ✗：原先只接在 `_check_pool_removal` ✗，
+             而那**不是买入路径** ✗ ⇒ 实盘买票照样吃**池内物理顺序** ✗；
+          ② "应该在处理**买入和加仓之前**，对股票池重新排序" ✗→✓ ——
+             实盘**首仓买入**与**加仓**是**同一条循环**产出的 ✓
+             （`timing_result.is_buy` ✓ / `timing_result.trade_type == 'add'` ✓）
+             ⇒ 本函数在**该循环之前调一次** ✓ = 对"买入 + 加仓"**整体**生效 ✓；
+          ③ ★ "**最后持久化的股票池也应该是排序后的最新股票池**" ✗→✓ ——
+             本函数**就地重排 `self.buy_candidate_pool`** ✓（不是只返回一个新列表 ✗）
+             ⇒ 其后 `_save_pool_to_file(...)` **天然**落盘排序后的池 ✓✓。
+        ⇒ **唯一入口** ✓（与回测**同一实现** ✓ ⇒ 防"两处各排一次、迟早分叉"✗）。
+
+        ⚠️ **只能调一次** ✗✓（幂等性有模式差异 ✓）：
+          · `mid_score` ⇒ **与输入顺序无关** ✓（有单测 ✓）⇒ 重复调也同结果 ✓；
+          · `reverse` 档 ✗ ⇒ 每调一次就翻一次 ✗ ⇒ **调两次 = 白排** ✗✗
+            ⇒ 故**严禁**在买入函数里再排一次 ✗（结构守卫单测锁死 ✓）。
+
+        ★★ **日期口径** ✓（用户原话 ✓："**和回测逻辑一致，只是使用信号日的数据**" ✓）：
+          · 回测 ✓：传的是 **`current_date`** —— 它是**执行日**（当日成交 ✓），
+            而排序函数内部**特征一律取"所传日期的前一根及更早"** ✓（防前视 ✗）
+            ⇒ 实际用到的是**信号日**那根 ✓；
+          · 实盘 ✓：信号在**信号日 T** 收盘后生成 ✓ ⇒ 要"用**信号日**的数据" ✓
+            ⇒ 排序**必须传 `信号日 + 1 个交易日`（= 执行日）** ✗✓
+            —— 这样函数内部的 `T-1` 正好落回 **信号日 T** ✓✓，与回测**逐字一致** ✓。
+          ⚠️ 若**直接传信号日** ✗ ⇒ 特征退到 `T-2` ✗ ⇒ 比回测**晚一天** ✓✗（口径不一致 ✗）。
+          ⚠️ 这个"执行日"与 `:3015` 生成 PTrade CSV 用的 `exec_date` **同一个算式** ✓
+            （`_get_future_trading_day(信号日, 1)` ✓）⇒ 全链路**只有一个 T+1 定义** ✓。
+          ⚠️ **顺带防前视** ✓：传执行日 ⇒ 排序只可能看到 `≤ 信号日` 的 K 线 ✓
+            ⇒ 即便缓存里已有**更新**的数据（补跑旧信号日 ✓）也**进不来** ✓✓。
+        ⚠️ 默认档 `added_asc` ⇒ 排序函数**原样返回** ✓（**零行为变化** ✓、零因子开销 ✓）。
+        ⚠️ 任何异常 ⇒ **保守保持原序** ✓（绝不因"排序失败"而阻断买入 ✗）。
+        """
+        try:
+            from trading.pool_ranker import (describe_diag_suffix, describe_order,
+                                             format_pool_listing, rank_pool,
+                                             resolve_pool_order)
+        except Exception as e:                     # 模块不可用 ⇒ 原序 ✓（不阻断 ✗）
+            logger.warning(f"【池排序】模块不可用 ⇒ 按池内原序处理买入/加仓 ✓({e})")
+            return list(self.buy_candidate_pool or [])
+
+        # ★ 排序参照日 = **信号日的下一个交易日（执行日）** ✓ —— 见上"日期口径" ✓
+        _rank_date = signal_date
+        try:
+            _nxt = self._get_future_trading_day(str(signal_date), 1)
+            if _nxt and str(_nxt) > str(signal_date):
+                _rank_date = str(_nxt)
+            else:                                   # 异常返回 ⇒ 保守用信号日 ✓
+                logger.warning(f"【池排序】取执行日异常返回值 {_nxt!r} ⇒ 回落信号日 "
+                               f"{signal_date} ✓（口径晚一天 ✓，但**不会**前视 ✓）")
+        except Exception as e:                      # 取不到 ⇒ 保守用信号日 ✓（不阻断 ✗）
+            logger.warning(f"【池排序】取执行日失败 ✗({e}) ⇒ 回落信号日 {signal_date} ✓"
+                           f"（口径晚一天 ✓，但**不会**前视 ✓）")
+
+        _order = resolve_pool_order(None, self._load_engine_config())
+        _diag = {}
+        # ★ 持仓代码集合 ✓（"持仓优先"排序 ✓ 与清单分组 ✓ **共用同一份** ⇒ 显示与排序同口径 ✓）
+        _holding_codes = {str(k) for k in (self.portfolio or {})}
+        try:
+            _ranked = rank_pool(self.buy_candidate_pool, _rank_date,
+                                holding_codes=_holding_codes,
+                                engine_config=self._load_engine_config(),
+                                kline_map=self.stock_filtered_cache,
+                                diag=_diag)
+        except Exception as e:
+            # ★ 排序**任何异常** ⇒ 保守回原序 ✓（docstring 承诺的那条 ✓；实测漏了它 ✓）
+            #   ⚠️ 绝不因"排序失败"而**阻断买入/加仓** ✗✓（宁可按旧顺序 ✓）
+            logger.error(f"【池排序】排序失败 ✗({e}) ⇒ **按池内原序**处理买入/加仓 ✓"
+                         f"（不阻断 ✓；请查 K 线/基准数据 ✓）")
+            return list(self.buy_candidate_pool or [])
+        logger.info(f"【池排序·实盘】买入/加仓顺序 = {_order} —— {describe_order(_order)}"
+                    f"｜信号日 {signal_date} ✓ + 排序参照日 {_rank_date} ✓"
+                    f"（= 信号日 + 1 交易日 ⇒ 特征用到**信号日** ✓，与回测同口径 ✓）"
+                    + describe_diag_suffix(_diag, _order)
+                    + f"｜本日候选 {len(_ranked)} 只 ✓")
+        if _diag.get('degraded'):
+            logger.warning(f"【池排序】降级 ✓：{_diag['degraded']}")
+        # ★★【2026-10-08 用户口径 ✓】**就地重排池** ✗→✓ ★★
+        #   用户原话 ✓："**最后持久化的股票池也应该是排序后的最新股票池**" ✓
+        #   ⚠️ 为什么必须**写回**、而不只是"返回新列表" ✗✓：
+        #     池的持久化点 `_save_pool_to_file(...)` 在 **`run_strategies_batch` 的买入之前** ✓
+        #     ⇒ 只返回新列表 ✗ ⇒ 落盘的仍是**旧顺序** ✗
+        #     （用户实测取证 ✓：`buy_candidate_pool.json` 前 8 条 `added_date` 递增
+        #      = 加入日期正序 ✗ ⇒ 就是"未排序的池" ✗）。
+        #   ⚠️ 安全 ✓：`rank_pool` 返回的是**同一批候选 dict 的引用** ✓（不复制/不改字段 ✓）
+        #     ⇒ 写回**不丢任何字段** ✓（`removed_reason` / `cool_down_end` 等一律保留 ✓）。
+        if self.buy_candidate_pool is not None:
+            self.buy_candidate_pool = list(_ranked)
+            logger.info(f"【池排序·实盘】已**就地重排**候选池 ✓（{len(_ranked)} 只）"
+                        f"⇒ 本次落盘的池文件即**排序后的最新池** ✓")
+        # ★★【2026-10-08 用户要求 ✓】**清单按"排序后 + 持仓股分组"显示** ✗→✓ ★★
+        #   用户原话 ✓："**股票池应该显示排序后的股票池，请显著标明持仓股在最前面，
+        #     请参考回测的格式，保持一致**" ✓
+        #   ⚠️ 三点 ✗✓：
+        #     ① **与回测同一实现** ✓（`pool_ranker.format_pool_listing` ✓ ⇒ 格式不可能分叉 ✗）；
+        #     ② **必须在排序之后打印** ✓（自适应那边曾**在排序前**打印 ✗ ⇒ 显示未排序池 ✗）；
+        #     ③ 打印点由 `_save_pool_to_file` **移到这里** ✗→✓ —— 清单属"排序结果展示" ✓，
+        #        不该混在"写文件"里 ✗（且原处是**另一套平铺格式** ✗ ⇒ 与回测不一致 ✗）。
+        for _line in format_pool_listing(_ranked, _order, _diag, _holding_codes):
+            logger.info(_line)
+        return _ranked
+
     def _execute_buy_operations(self, trade_date: str, initial_cash: float, check_capital: bool = False) -> List[Dict]:
         """执行买入操作
         
@@ -4573,7 +5023,12 @@ class StrategyRunner:
                 logger.info(f"【买入检查】{trade_date} T+1日执行模式 | 可用资金: ¥{current_cash:.2f} | "
                            f"持仓: {len(self.portfolio)} | 候选股票: {len(self.buy_candidate_pool)}")
             
-            # 遍历可买股票池
+            # ★★【2026-10-08 用户需求 ✓】遍历顺序 = **池顺序** ✓
+            #   ⚠️ 此处**不得**再排一次 ✗✓（`reverse` 档会**翻两次** ⇒ 白排 ✗✗）；
+            #     池已由 `run_strategies_batch` 在**买入之前**调
+            #     `_reorder_pool_for_buy(...)` **就地排好** ✓（唯一入口 ✓，见该函数 ✓）。
+            #   ★ "在处理买入和加仓之前排序" ✓ 的落点因此是**上游那一次** ✓ —— 且它
+            #     同时保证了 `_save_pool_to_file(...)` 落盘的是**排序后的池** ✓✓。
             for candidate in self.buy_candidate_pool:
                 
                 # 适配新的股票池结构
@@ -4614,6 +5069,25 @@ class StrategyRunner:
                 if len(df_to_date) > 1 and df_to_date['date'].iloc[0] < df_to_date['date'].iloc[-1]:
                     df_to_date = df_to_date.iloc[::-1].reset_index(drop=True)
                 
+                # ★★★★【2026-10-08 用户要求 ✓】**出信号前的「当日行情」检查** ✗→✓ ★★★★
+                #   用户原话 ✓："**回测买入执行前补「当日行情」检查（回测），实盘出信号前检查**" ✓
+                #   ⚠️ 为什么必须在**这里**（取 df 之后 ✓ / 择时与出信号之前 ✓）✗✓：
+                #     池会**跨日继承** ✓（T 日日选入池 → 后续交易日都可能被评估 ✓），
+                #     而选股阶段的停牌过滤（`_is_stock_suspended` ✓）**只管"新候选入池"** ✗
+                #     ⇒ 已在池里的票**次日停牌**时，它会带着**上一交易日的 K 线**继续算 ✗
+                #     ⇒ 产出"买入信号"（落 `signals_{date}.json` ✓ / PTrade CSV ✓ / 飞书日报 ✗）
+                #     ⇒ 用户实测报障：`002813` 2026-09-30 **停牌**（当天/09-25 均无 K 线 ✓）
+                #       却仍出现在候选与信号链路上 ✗✗。
+                #   ⚠️ 用的就是**选股阶段同一个** `_is_stock_suspended` ✓ ⇒ 两处口径**不可能分叉** ✓
+                #     （判据：当日无 K 线 ✓ 或 当日行 `volume<=0` ✓；**不判四价全同** ✗✓，防误杀一字板 ✓）。
+                #   ⚠️ 判定**先于**择时 ✓ ⇒ 连"【择时信号】"都不会打 ✓ ⇒ **不出信号** ✓✓。
+                if self._is_stock_suspended(stock_code, trade_date):
+                    _last = str(df_to_date.iloc[0]['date'])[:10] if len(df_to_date) else '-'
+                    logger.info(f"【买入检查】{trade_date} {stock_code} {stock_name}: "
+                                f"当日无行情（停牌/退市 ✓；最新一根 {_last} < {trade_date}）"
+                                f" ⇒ **不出信号** ✗")
+                    continue
+
                 # 检查是否已在持仓中
                 existing_pos = self.portfolio.get(stock_code)
                 
@@ -4643,7 +5117,8 @@ class StrategyRunner:
                 if timing_result.is_buy:
                     # ---------- 【2026-09-26 §5.6】个股 ADX 闸门 ✓（**首仓 + 加仓 均生效** ✗✓）----------
                     #   首仓 ✓：只做 ADX 判定 ✓（K线过滤在下方"首次建仓"分支 ✓）
-                    #   加仓 ✓：**规则2（当日开盘涨跌幅 ±4%）** + ADX 判定 ✓（规则1/3/4 **不过滤** ✗）
+                    #   加仓 ✓：**规则2（当日开盘涨跌幅 ±4% ✓ 双向）** + ADX 判定 ✓
+                    #            （规则1/3/4 **不过滤** ✗）
                     #   开关 ✓：`enable_stock_adx_filter`（**默认关** ✗）+ `enable_add_open_rise_check`（默认开 ✓）
                     #   ⚠️ 与回测两处（`backtest_engine` / `regime_backtest_engine` ✓）**口径一致** ✓
                     _adx_cfg = self._load_engine_config()
@@ -4672,8 +5147,16 @@ class StrategyRunner:
                     # ---------- ★【2026-09-28 用户口径 ✓】**开新仓只由「当日仓位上限」总控** ----------
                     #   原「大盘 ADX 硬闸门」**已整体删除** ✗（用户："这个规则取消，
                     #     **由仓位上限总控**" ✓）；与回测**同一实现** ✓（`index_adx_filter` ✓）：
-                    #     大盘 `ADX>25 ∧ dir上升` ⇒ 100% ✓；`ADX<18 ∧ dir上升` ⇒ 50% ✓；
+                    #     大盘 `ADX>25` **连续 ≥2 天**（门槛日须抬升 ✓；之后只 `>25 ∧ 方向` ✓）
+                    #       ∧ ★**方向 = `dir上升` 或 `多头`（`+DI>−DI`）** ⇒ 100% ✓
+                    #       （REQ-2026-011 ✓；`index_cap_high_allow_bull=false` ⇒ 只认 `dir上升` ✓）；
+                    #       `ADX<18 ∧ dir上升` ⇒ 50% ✓；
                     #     **其他 ⇒ 0% ⇒ 不允许开仓** ✓；**持仓 ≥ 上限 ⇒ 停开新仓** ✓
+                    #   ★【2026-10-08 用户要求 ✓】规则1 追加「连续 ≥2 天」✓（可配
+                    #     `index_cap_high_min_days` ✓）
+                    #   ★★【2026-10-13 用户要求 ✓】规则2 **也**追加同一门槛 ✗→✓
+                    #     （`index_cap_low_min_days` ✓，默认 2 ✓）
+                    #     ———— 上面原句"**只有规则1** 有此要求"**已作废** ✗✓
                     if timing_result.trade_type != 'add':
                         # ★【2026-09-28 用户口径 ✓】**当日仓位上限** ✓（**仅约束开新仓** ✗加仓）
                         #   ⚠️ **加仓不检查** ✗（`trade_type != 'add'` ✓ = 首仓 ✓，用户明确 ✓）
@@ -4722,6 +5205,7 @@ class StrategyRunner:
                                 continue
                             logger.info(f"【仓位上限】{trade_date} {stock_code} "
                                         f"{stock_name}: {_fmt_cap(_capg)}")
+
                     from trading.stock_adx_filter import (add_entry_gate,
                                                           adx_entry_gate)
                     _adx_gate = (add_entry_gate(df_to_date, stock_code, _adx_cfg,
@@ -4740,11 +5224,92 @@ class StrategyRunner:
                     logger.info(f"【ADX 闸门】{trade_date} {stock_code} {stock_name}: "
                                 f"{format_gate_result(_adx_gate)}")
 
+                    # ---------- ★【2026-10-08 晚 用户口径 ✓】实盘买入前「高位九转」过滤
+                    #   —— **首仓 + 加仓 一律拦** ✗✓（与回测**同一模块、同一阈值、同一时点** ✓）----------
+                    #   用户原话 ✓："**九转拦截仍然改回买入均拦截，包括加仓**" ✓
+                    #   ★★【2026-10-08 再修 ✓】**这里 = 实盘**唯一**的九转闸门** ✗→✓ ★★
+                    #     用户同日原话 ✓："**九转过滤时机不对，应该在最后出信号之前验证，
+                    #      不应该影响入池**" ✓ ⇒ 选股/入池阶段那块**已删** ✗（见
+                    #      `_select_and_score_stocks` 的留档注释 ✓）⇒ 入池不受九转影响 ✓，
+                    #      九转只在此处**决定"出不出买入信号"** ✓（= 最后一步 ✓，
+                    #      与回测两处 `backtest_engine` / `regime_backtest_engine`
+                    #      "只在买入循环内判" **同一形状** ✓✓）。
+                    #   · 位置 ✓：在 `_adx_gate` **之后** ✓、在 `trade_type == 'add'`
+                    #     （首仓/加仓**分流** ✓）**之前** ✓ ⇒ **两条路都过闸** ✓✓
+                    #     （⚠️ 原先被挪进 `trade_type != 'add'` 首仓分支内 ✗ ⇒ 加仓漏判 ✗ ⇒ 已改回 ✓）；
+                    #   · 判定 ✓：顶部九转（`sell_setup` ∪ `sell_countdown` ✓ 取最大 ✓）
+                    #     ≥ 阈值（默认 8 ✓）⇒ **拒** ✗；⚠️ 低位九转不触发 ✗✓；
+                    #   · 时点 ✓：`_adx_cfg`（**信号日当天** ✓，与大盘档位/个股 ADX 同一根 ✓）。
+                    from trading.td9_filter import (format_td9_gate_result, high_td9_gate,
+                                                    is_high_td9_filter_enabled,
+                                                    resolve_td9_use_signal_day)
+                    if is_high_td9_filter_enabled(_adx_cfg):
+                        _td9_gate = high_td9_gate(
+                            df_to_date, stock_code, _adx_cfg,
+                            include_signal_day=resolve_td9_use_signal_day(_adx_cfg))
+                        if not _td9_gate['passed']:
+                            # ★ 留痕口径 ✓（2026-10-08 ✓）：**只**"不出信号" ✗；**仍在池中** ✓
+                            logger.info(f"【买入检查】{trade_date} {stock_code} {stock_name} "
+                                        f"{format_td9_gate_result(_td9_gate)}"
+                                        f" ⇒ **不出信号** ✗（**仍在池中** ✓；"
+                                        f"入池不受九转影响 ✓）")
+                            continue
+                        logger.info(f"【九转闸门】{trade_date} {stock_code} {stock_name}: "
+                                    f"{format_td9_gate_result(_td9_gate)}")
+
+                    # ---------- ★★【2026-10-10 用户要求 ✓】**拥挤度停买**（分位 **> 96%** ✓）
+                    #   —— **首仓 + 加仓 一律拦** ✗✓（与回测两处**同一形态** ✓）----------
+                    #   用户原话 ✓："某板块拥挤度**>96**时，**停止买入**对应板块标的。
+                    #     **实盘在信号中处理**。" ✓
+                    #   · ⚠️ **落点 = 信号层** ✓（**不是** ptrade 端 ✗）：此处只**不出买入信号** ✓，
+                    #     该票**仍在池中** ✓（与九转同口径："只影响出信号、不影响入池" ✓）；
+                    #   · 时点 ✓：`_adx_cfg` ✓（= 实盘"**信号日当天**"✓，与大盘档位 /
+                    #     个股 ADX / 九转 **同一根** ✓）；
+                    #   · ⚠️ **缺数据 ⇒ 不停买** ✗✓（缺数据 ≠ 拥挤 ✓）；
+                    #   · 通过也要留痕 ✓（否则"为什么没出信号"✗ 只能靠猜 ✓）。
+                    from trading.index_adx_filter import (
+                        board_crowding_stop_buy as _crowd_buy,
+                        format_board_crowding_result as _fmt_crowd)
+                    _cbuy = _crowd_buy(stock_code, trade_date, _adx_cfg)
+                    if _cbuy['blocked']:
+                        logger.info(f"【买入检查】{trade_date} {stock_code} {stock_name} "
+                                    f"{_fmt_crowd(_cbuy)}"
+                                    f" ⇒ **不出信号** ✗（**仍在池中** ✓）")
+                        continue
+                    logger.info(f"【拥挤度·买】{trade_date} {stock_code} {stock_name}: "
+                                f"{_fmt_crowd(_cbuy)}")
+
                     # 根据交易类型决定买入数量计算方式
                     if timing_result.trade_type == 'add':
                         # 加仓（不检查涨幅、不检查重复信号）：
                         # 数量 = max(策略信号数量, 1/2 凯利金额对应数量)
                         trade_type = 'add'  # 加仓
+                        # ★★【2026-10-08 用户口径 ✓】**加仓遇"开盘涨停买不进" ⇒ 实盘只能留痕** ✗→✓ ★★
+                        #   用户原话 ✓："**加仓不拦涨跌幅时，需要考虑如果开盘涨停无法加仓**" ✓
+                        #   ⚠️ 实盘**看不到 T+1 开盘价** ✗（本段跑在**信号日 T** ✓）⇒ **无法提前拦** ✗
+                        #     ⇒ 委托照发 ✓；PTrade 侧买入限价 = min(信号价, T 收盘 ×1.01) ✓
+                        #     ⇒ 开盘涨停时**自然挂不上** ✓（= 该笔加仓自动跳过 ✓）。
+                        #   ⇒ 我们能做且必须做的 ✗✓：**留痕** —— T 日收盘已涨停 ⇒
+                        #     次日大概率一字/高开 ⇒ 提前写明"该笔加仓**很可能不成交**"✓（不静默 ✓）。
+                        #   ⚠️ 与回测的差别是**口径差异、不是缺陷** ✗✓：回测（`backtest_engine` ✓）
+                        #     能**精确**判"执行日开盘涨停"（`add_skip_if_open_limit_up` ✓）；
+                        #     实盘此处只是**提示** ✓ —— 已在日志里写明这一点 ✓。
+                        try:
+                            from trading.buy_filter import (is_limit_up as _is_lu,
+                                                            limit_up_price as _lu_px)
+                            _pc = (float(df_to_date.iloc[1]['close'])
+                                   if len(df_to_date) >= 2 else None)
+                            if _is_lu(current_price, _pc, stock_code, stock_name):
+                                logger.warning(
+                                    f"【加仓·涨停提示】{trade_date} {stock_code} {stock_name}："
+                                    f"**信号日收盘已涨停** ✗（收盘={current_price:.2f} ≥ 涨停价="
+                                    f"{_lu_px(_pc, stock_code, stock_name):.2f} ✓）"
+                                    f" ⇒ 次日（T+1）**开盘涨停时委托挂不上** ✗"
+                                    f" ⇒ 该笔加仓**很可能不成交** ✓"
+                                    f"（由 PTrade 侧自然作废 ✓；回测口径见 "
+                                    f"`add_skip_if_open_limit_up` ✓）")
+                        except Exception as _e:      # ⚠️ 判定失败 ⇒ **不阻断** ✓（只是没提示 ✓）
+                            logger.debug(f'【加仓·涨停提示】判定失败（不阻断 ✓）：{_e}')
                         signal_qty = timing_result.buy_quantity or 0
                         half_kelly_qty = 0
                         add_kelly_amount = 0.0
@@ -5463,9 +6028,25 @@ class StrategyRunner:
                 # 【2026-09-24】把"持仓回池"明细并入新增明细 ✓
                 added_items.extend(getattr(self, 'last_holdings_pool_added_items', []) or [])
 
+            # ★★★★【2026-10-08 用户口径 ✓ REQ-2026-008】**池排序：必须在"保存池"之前** ✗→✓ ★★★★
+            #   用户原话 ✓（③）："**最后持久化的股票池也应该是排序后的最新股票池**" ✓
+            #   ⚠️ **落点为什么是这儿**（而不是买入函数里 ✗）✗✓ —— 实测取证 ✓：
+            #     · `_save_pool_to_file(...)` 在**下一行** ✓（原 `:5731` ✓）；
+            #     · `_execute_buy_operations(...)` 在**再往后** ✓（`T+1日执行模式` 段 ✓，原 `:5741` ✓）；
+            #     ⇒ 若把排序放进买入函数 ✗ ⇒ **保存发生在排序之前** ✗
+            #       ⇒ 落盘的仍是**未排序的池** ✗（用户实测：池文件前 8 条按
+            #       `added_date` 递增 = 加入日期正序 ✗ ⇒ 正是这个原因 ✓✓）。
+            #   ⇒ 就地重排 `self.buy_candidate_pool` ✓ ⇒ 紧随其后的保存**天然**是排序后的池 ✓✓；
+            #     且它对**买入 + 加仓**（同一条循环 ✓）同样生效 ✓（"处理买入和加仓之前" ✓）。
+            #   ⚠️ **只调一次** ✗✓：`reverse` 档重复调用会翻两次 ✗（`mid_score` 与输入序无关 ✓）；
+            #     故 `_execute_buy_operations` 里**只遍历、不再排序** ✓（结构守卫单测锁死 ✓）。
+            #   ⚠️ 排序**不能因为"没钱买入"被跳过** ✗✓ —— 放在资金检查之前 ⇒
+            #     即使当日不买（`可用资金不足2000元` 提前 return ✓），池**照样是排序后的** ✓。
+            self._reorder_pool_for_buy(working_date)
+
             # ========== 所有策略执行完成后，统一保存文件 ==========
             
-            # 保存股票池
+            # 保存股票池（★ 此时池已被就地重排 ⇒ 落盘即**排序后的最新池** ✓）
             self._save_pool_to_file(self.buy_candidate_pool, working_date)
             
             # 连续温度风控检查（仅记录警告，不阻止信号生成）

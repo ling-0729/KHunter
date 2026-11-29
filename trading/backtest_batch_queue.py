@@ -344,7 +344,7 @@ class BacktestBatchQueue:
 
         # 【2026-09-23 合并】海龟类参数统一走**唯一读取入口** ✓
         #   yaml 只保留一个海龟类配置块（TurtleStrategy.params ✓），海龟与海龟plus 共用 ✓；
-        #   低位海龟由该入口返回自身 1/6/12 口径 ✓。
+        #   低位海龟由该入口返回自身 **3/6/3** 口径 ✓（2026-10-19 用户要求 ✓）。
         #   历史坑（已消除）：本处原先手写 turtle / low_turtle 两个分支，
         #   海龟plus 漏注入 ✗ → 批量回测跑代码默认预设，与单次回测/配置不一致 ✗。
         from trading.timing_strategies import (TURTLE_FAMILY_STRATEGIES,

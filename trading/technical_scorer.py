@@ -471,6 +471,8 @@ class TechnicalScorer:
                         # 完整的策略类名到中文名称的映射
                         class_name_map = {
                             'BottomTrendInflectionStrategy': '底部趋势拐点',
+                            # ★【2026-10-19 补登记 ✓】低位企稳策略（与技术评分同一口径 ✓）
+                            'LowStabilizeStrategy': '低位企稳策略',
                             'TrendAccelerationInflectionStrategy': '趋势加速拐点',
                             'TrendResonanceReversalStrategy': '趋势共振反转策略',
                             'ResistanceBreakoutStrategy': '阻力位突破策略',

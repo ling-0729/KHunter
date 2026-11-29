@@ -60,9 +60,20 @@ def _yaml_snapshot():
             # ★【2026-09-28 用户口径 ✓】**当日仓位上限** ✓（仅开新仓 ✓、阈值/比例可配 ✓）
             #   ⚠️ 原「大盘 ADX 硬闸门」**已整体取消** ✗（"由仓位上限总控"✓）
             + f" | 仓位上限={'开' if effective('enable_index_position_cap') else '关'}"
-              f"(ADX>{effective('index_cap_high_adx', default=25):g} 且上升⇒"
+              # ★【2026-10-08 用户口径 ✓（本轮澄清）】规则1 还要「**连续 ≥N 天**」✓，
+              #   且**门槛日（第 N 天）**必须"后一天 > 前一天" ✓
+              #   （用户原话："**不是逐日递增**，是**当天是第二天 >25 时要求递增**，
+              #     **后面还是 adx>25 且 dir 上升**" ✓；
+              #    ⚠️ **规则2 也有同一门槛** ✓（2026-10-13 用户要求 ✓：
+              #      `index_cap_low_min_days` ✓，默认 2 ✓）—— 原文"只有规则1"**已作废** ✗✓；
+              #    ⚠️ 规则1 **不判均线** ✓ ——「收盘>MA20」只属规则2 ✓）
+              f"(ADX>{effective('index_cap_high_adx', default=25):g} "
+              f"连续≥{int(effective('index_cap_high_min_days', default=2) or 2)}天"
+              f"(门槛日须抬升) 且上升⇒"
               f"{effective('index_cap_high_ratio', default=1.0):.0%} ✓；"
-              f"ADX<{effective('index_cap_low_adx', default=18):g} 且上升⇒"
+              f"ADX<{effective('index_cap_low_adx', default=18):g} "
+              f"连续≥{int(effective('index_cap_low_min_days', default=2) or 2)}天"
+              f"(门槛日须抬升) 且上升⇒"
               f"{effective('index_cap_low_ratio', default=0.5):.0%} ✓；"
               f"其他⇒{effective('index_cap_other_ratio', default=0.0):.0%}"
               f"({'不允许开仓 ✓' if float(effective('index_cap_other_ratio', default=0.0) or 0) <= 0 else '兜底 ✓'})"
@@ -171,14 +182,19 @@ def _wiring():
                                        '_resolve_end_date'],       # ★ 终点回退 ✓（当日未收盘 ✗）
         'utils/trade_date_utils.py': ['resolve_end_date_for_data'],  # ★ 回退规则**单一实现** ✓
         'utils/backtest_data_gate.py': ['_today_hint'],              # ★ 缺当天 ⇒ 可执行指引 ✓
-        # ★【2026-09-28】大盘档位 = **个股同一函数** ✓（`regime_of` ✓ + 高位守门 ✓ + 方向口径 ✓）
-        'trading/regime_router.py': ['is_mid_reversal', 'regime_of',
-                                     'HIGH_ADX_GUARD', '_dir_mode', '_adx_state'],
+        # ★★【2026-10-09 REQ-2026-009 ✓】大盘档位 = **复用大盘 ADX 三档** ✗→✓
+        #   （旧 `band/regime_of/_dir_mode` 判据已退役 ✗ ⇒ 自检项改为"判据单一真源" ✓）
+        'trading/regime_router.py': ['def judge', 'index_position_cap',
+                                     'backtest_gate_config', '_REGIME_BY_RULE_ID',
+                                     'rule_id', 'regime_of_rule_id'],
         'trading/stock_adx_filter.py': ['format_gate_result',     # ★ 闸门"通过留痕" ✓
                                         'dir_mode=_resolve_dir_mode',   # ★ 方向口径接线 ✓
                                         'entry_allowed',          # ★ 入场档位集合 ✓（可配置 ✓）
                                         'describe_adx_params'],   # ★ ADX 参数摘要 ✓（回测/实盘同一 ✓）
-        'trading/regime_backtest_engine.py': ['_warmup_router'],   # ★ 回测预热 ✓（起点无关 ✗）
+        # ★【2026-10-09 REQ-2026-009 ✓】回测：判据自证 ✓（`rule_id`/`tag` 进 `regime_log` ✓）；
+        #   `_warmup_router` **保留为 no-op** ✓（判据无状态 ⇒ 无需预热 ✗✓，签名兼容 ✓）
+        'trading/regime_backtest_engine.py': ['_warmup_router', "'rule_id': d.rule_id",
+                                              "'tag': d.tag", '_decide'],
         'trading/strategy_runner.py': ['stock_adx',           # 实盘首仓/加仓 ✓
                                        '【实盘参数】',         # ★ 运行参数快照 ✓（2026-09-28 ✓）
                                        '【实盘·ADX】'],        # ★ ADX 摘要 ✓（与回测同一函数 ✓）

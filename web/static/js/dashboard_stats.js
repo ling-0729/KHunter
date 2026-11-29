@@ -1044,6 +1044,87 @@ if (document.readyState === 'loading') {
 }
 
 /**
+ * ★★【2026-10-10 用户要求 ✓】**板块拥挤度**（科创板 / 创业板 相对 全A）✗→✓ ★★
+ *
+ *   用户原话 ✓："请帮我每天计算**科创板和创业板**相对**全a**指数的拥挤度，
+ *     在数据库持久化，并在首页展示，**替换现在首页的 var 指标**" ✓
+ *     ＋ 二次口径 ✓（架构 ✓）："**不应该新建表，应该在 market_index_adx 上增加字段即可**" ✓
+ *
+ *   口径 ✓：拥挤度 = 板块指数20日涨幅 − 全A(000985.CSI)20日涨幅，单位**百分点 pp** ✓；
+ *     分位 = 该值在【**T 之前** 500 个交易日】里的**平均秩**分位（0~100 ✓，**无前视** ✓）。
+ *   数据 ✓：`market_index_adx` 就地新增的 4 列 ✓（日更【第13步】写入 ✓）
+ *     ⇒ 定位与「市场 ADX」卡**同一张表** ✓ ⇒ 两张卡**永不漂移** ✗✓。
+ *
+ *   ⚠️ 取不到就显示「—」✗✓（**绝不编数** ✗ —— 本仓库最忌"看着有值其实假"✗）；
+ *   ⚠️ 本文件是**经典脚本**（不能自读 URL ✓）⇒ 改它**必须**在 `index.html` bump 统一版本号 ✓
+ *     （本次 v=36 → **v=37** ✓，由 `test_frontend_asset_version.py` 守着 ✓）。
+ */
+async function loadSectorCrowding() {
+    try {
+        const response = await fetch('/api/sector-crowding/latest');
+        const result = await response.json();
+        if (result && result.success && result.data) {
+            renderSectorCrowding(result.data);
+        } else {
+            console.warn('板块拥挤度：接口未返回数据', result && result.message);
+        }
+    } catch (e) {
+        console.warn('板块拥挤度：加载失败', e);
+    }
+}
+
+/** 单板块渲染 ✓（`item` 为 null/缺值 ⇒ 全部显示「—」✗，不留上一天的残值 ✗） */
+function _renderCrowdingItem(code, item) {
+    const name = (code === 'star') ? '科创板' : '创业板';
+    const main = document.getElementById('stat-crowding-' + code);
+    const badge = document.getElementById('stat-crowding-' + code + '-badge');
+    const sub = document.getElementById('stat-crowding-' + code + '-sub');
+    if (!main) return;
+    const noVal = (!item || item.crowding === null || item.crowding === undefined);
+    if (noVal) {
+        main.textContent = '—';
+        main.className = 'temp-display';
+        if (badge) { badge.textContent = '—'; badge.className = 'temp-badge'; }
+        if (sub) { sub.textContent = name + '（相对全A）· 暂无数据'; }
+        return;
+    }
+    const v = Number(item.crowding);
+    main.textContent = (v >= 0 ? '+' : '') + v.toFixed(2) + 'pp';
+    main.className = 'temp-display';
+    const hasPct = !(item.crowding_pct === null || item.crowding_pct === undefined);
+    if (badge) {
+        badge.textContent = hasPct
+            ? (Number(item.crowding_pct).toFixed(0) + '% · ' + (item.level || ''))
+            : (item.level || '样本不足');
+        badge.className = 'temp-badge';
+    }
+    if (sub) {
+        const n = (item.crowding_pct_n === null || item.crowding_pct_n === undefined)
+            ? 0 : Number(item.crowding_pct_n);
+        const nTxt = (n > 0 && n < 500) ? ('样本 ' + n + '（<500）') : ('样本 ' + n);
+        sub.textContent = name + '（相对全A）· '
+            + (item.trade_date ? String(item.trade_date) : '') + ' · ' + nTxt;
+    }
+}
+
+/** 渲染整张卡 ✓（★ 两个板块**各渲染各的** ✗✓ —— 一个取不到不影响另一个 ✓） */
+function renderSectorCrowding(data) {
+    const items = (data && data.items) || [];
+    const bySector = {};
+    items.forEach(function (it) {
+        if (it && it.sector_code) bySector[it.sector_code] = it;
+    });
+    _renderCrowdingItem('star', bySector.star);
+    _renderCrowdingItem('chinext', bySector.chinext);
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', loadSectorCrowding);
+} else {
+    loadSectorCrowding();
+}
+
+/**
  * 刷新风控数据
  */
 async function refreshRiskData() {

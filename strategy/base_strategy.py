@@ -69,8 +69,12 @@ class BaseStrategy(ABC):
             return True
 
         try:
-            latest_date = str(df.iloc[0]['date']).split()[0]
-            if latest_date < selection_date:
+            # ★ 统一成 YYYY-MM-DD：调用方可能传 datetime / ISO 字符串（含时间）
+            #   原实现直接比较 → '2026-10-20' < '2026-10-20 09:35:50' 恒真
+            #   ⇒ 全部股票被误判停牌 ⇒ 选股 0 只。
+            latest_date = str(df.iloc[0]['date']).split()[0][:10]
+            sel = str(selection_date).split()[0][:10]
+            if latest_date < sel:
                 return True
         except Exception:
             return True

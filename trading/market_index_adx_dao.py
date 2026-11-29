@@ -76,6 +76,38 @@ class MarketIndexADXDAO:
             logger.error(f"保存指数ADX数据失败: {e}")
             raise
 
+    def update_crowding(self, trade_date: str, index_code: str,
+                        ret20=None, crowding=None, crowding_pct=None,
+                        crowding_pct_n=None) -> bool:
+        """★【2026-10-10 用户要求 ✓】**只更新拥挤度 4 列** ✗→✓（**不动 ADX/收盘** ✓）
+
+        用户原话 ✓："**不应该新建表，应该在 market_index_adx 上增加字段即可**" ✓
+
+        ⚠️ **为什么不复用 `save()`** ✗✓：`save()` 会按它的固定字段表**整行覆盖** ✗ ⇒
+          只想写拥挤度时，会把 `adx` / `close` 等写成 `None` ✗✓（实测取向：**必须局部更新** ✗）。
+        ⚠️ 与日更的**顺序关系** ✓：`update_all_index_adx()`（写 adx/close ✓）**先跑** ✓，
+          本方法**后跑** ✓ ⇒ 两边各写各的列 ✓，互补覆盖 ✗✓（谁都不会清掉对方 ✓）。
+
+        Returns:
+            bool ✓（成功/失败 ✓，**失败只告警不抛** ✗ —— 派生列，不该拖垮主流程 ✓）
+        """
+        try:
+            now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+            # ★ 四列**全部显式写入** ✓（含 None ✓ —— 例如基准行 000985.CSI 的 crowding
+            #   必须能被写成 NULL ✓，故不能"只写非空"✗）
+            self.db.update(self.TABLE, {
+                'ret20': ret20,
+                'crowding': crowding,
+                'crowding_pct': crowding_pct,
+                'crowding_pct_n': crowding_pct_n,
+                'updated_at': now,
+            }, {'trade_date': str(trade_date), 'index_code': str(index_code)})
+            return True
+        except Exception as e:
+            logger.warning(f'更新拥挤度字段失败 ✗（不影响主流程 ✓）: '
+                           f'{trade_date} {index_code} - {e}')
+            return False
+
     def query_by_date(self, trade_date: str, index_code: str = None) -> Optional[Dict]:
         """按日期（+指数代码）查询"""
         try:

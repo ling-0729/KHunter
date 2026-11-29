@@ -51,6 +51,9 @@ class KHunterSupportCalculator:
         'ResistanceBreakoutStrategy': 'key_close_5',
         'MainUptrendDipBuyStrategy': 'key_close_5',
         'NewStockDrawdownStrategy': 'ma20',
+        # ★【2026-10-19 补登记 ✓】低位企稳策略（备用表 ✓；与 yaml 的
+        #   `support_methods.strategies.LowStabilizeStrategy = t_day_low` **同值** ✗✓）
+        'LowStabilizeStrategy': 't_day_low',
         'StrongWashWeakToStrongStrategy': 'key_close',
         'TrendAccelerationInflectionStrategy': 'key_close_5',
         'TrendResonanceReversalStrategy': 'ma20',

@@ -88,6 +88,15 @@ strategies:
     profit_loss_ratio: 3.0
     description: 低位九转策略
 
+  # ★【2026-10-19 补登记 ✓】低位企稳策略（原缺 ✗ ⇒ 会**静默落到 `_default_`** ✗：
+  #   胜率 0.28 / 盈亏比 3.2 ✓ —— 与本策略的真实分布无关 ✗）
+  #   ⚠️ 初值与「低位九转」对齐 ✓（同为低位选股 ✓，样本特性接近 ✓）；
+  #     实盘/回测积累后**应按实测校准** ✓（这里只是"不再借用默认值"✓）。
+  LowStabilizeStrategy:
+    win_rate: 0.28
+    profit_loss_ratio: 3.0
+    description: 低位企稳策略（初值与低位九转对齐，待实测校准）
+
   GoldenCrossNotGreenStrategy:
     win_rate: 0.28
     profit_loss_ratio: 3.3

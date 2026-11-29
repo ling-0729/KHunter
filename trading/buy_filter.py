@@ -3,7 +3,7 @@
 
 在执行买入前，检查以下规则，满足任何一个规则不买入：
 1. 前20个交易日内最低点到今日开盘价，涨幅超过50%
-2. 当日开盘涨跌幅超出 ±4%（涨幅 > 4% 或跌幅 > 4%）
+2. 当日开盘涨跌幅超出 ±4%（★ 2026-10-08 用户口径 ✓：**双向控制，正负 4** ✓）
 3. BIAS5 > 7
 4. 近30个交易日内（不含当日）涨停（当日涨幅 > 9.5%）次数少于1次
    （可通过 BuyPreFilter.CONFIG['enable_limit_up_check'] = False 关闭，用于提升成交率）
@@ -34,11 +34,13 @@ class BuyPreFilter:
         # 规则1: 前20日最低点到今日开盘涨幅限制
         'max_rise_from_low': 0.50,  # 50%
         
-        # 规则2: 开盘涨幅限制（上限）
-        'max_open_rise': 0.04,  # 4%
-        
-        # 规则2: 开盘跌幅限制（下限）
-        'min_open_rise': -0.04,  # -4%
+        # ★★【2026-10-08 用户口径 ✓】**规则2 恢复「双向控制 ±4%」** ✗→✓ ★★
+        #   用户原话 ✓："**涨跌幅改为双向控制，正负4**" ✓
+        #   （沿革 ✓：2026-10-07 曾短暂改为"只限涨幅"✗ ⇒ 2026-10-08 恢复**双边** ✓）
+        #   ⇒ `开盘涨跌幅 > +4%` **或** `< -4%` ⇒ **拒绝买入** ✗（追高 ✓ 与 杀跌 ✓ 双向把关）。
+        #   ⚠️ 下限键**恢复** ✓（不再是"配了没人读"的摆设 ✗ —— 它现在**真的生效** ✓）。
+        'max_open_rise': 0.04,  # 开盘涨幅上限 +4%（双向 ✓）
+        'min_open_rise': -0.04,  # 开盘跌幅下限 -4%（双向 ✓）
         
         # 规则3: BIAS5上限
         'max_bias5': 7.0,
@@ -183,12 +185,14 @@ class BuyPreFilter:
     @classmethod
     def _check_open_rise(cls, df: pd.DataFrame, stock_code: str) -> Dict:
         """
-        规则2: 检查当日开盘涨跌幅
+        规则2: 检查当日**开盘涨跌幅（双向 ±4%）** ✓（★ 2026-10-08 用户口径 ✓）
         
         计算方法:
         1. 获取今日开盘价和昨日收盘价
         2. 计算 (今日开盘 - 昨日收盘) / 昨日收盘
-        3. 如果涨幅超过4%或跌幅超过-4%，不买入
+        3. 涨幅 > `max_open_rise`（+4%）**或** 跌幅 > `min_open_rise`（-4%）⇒ 不买入 ✓
+           （**双向控制** ✓：既防"高开追高"✗、也防"低开杀跌"✗）
+        ⚠️ 边界**含端点** ✓：正好 `+4.00% / -4.00%` ⇒ **放行** ✓（见下方 `1e-9` 浮点容差 ✓）
         """
         max_open_rise = cls.CONFIG['max_open_rise']
         min_open_rise = cls.CONFIG['min_open_rise']
@@ -198,7 +202,7 @@ class BuyPreFilter:
                 'passed': True,
                 'reason': '',
                 'value': None,
-                'threshold': f'{min_open_rise*100:.0f}% ~ {max_open_rise*100:.0f}%'
+                'threshold': f'{min_open_rise*100:.0f}% ~ {max_open_rise*100:.0f}%（双向 ±4% ✓）'
             }
         
         try:
@@ -217,19 +221,23 @@ class BuyPreFilter:
                     'passed': True,
                     'reason': '',
                     'value': None,
-                    'threshold': f'{min_open_rise*100:.0f}% ~ {max_open_rise*100:.0f}%'
+                    'threshold': f'{min_open_rise*100:.0f}% ~ {max_open_rise*100:.0f}%（双向 ±4% ✓）'
                 }
             
             # 计算开盘涨幅
             open_rise = (today_open - yesterday_close) / yesterday_close
             
-            passed = min_open_rise <= open_rise <= max_open_rise
+            # ★【2026-10-08 用户口径 ✓】**双向控制 ±4%** ✗✓（`min <= x <= max` ✓）
+            # ⚠️ `±1e-9` 是**浮点容差** ✗✓（实测踩到 ✓）：`(10.40-10.0)/10.0` 会算出
+            #   `0.04000000000000092` ⇒ 无容差时"**正好 ±4.00%**"会被误判为**越限** ✗
+            #   ⇒ 口径是"**超过 4% 才拒**" ✓ ⇒ 边界**必须放行** ✓。
+            passed = min_open_rise - 1e-9 <= open_rise <= max_open_rise + 1e-9
             
             if not passed:
-                if open_rise > max_open_rise:
-                    reason = f'开盘涨幅{open_rise*100:.2f}%过大'
-                else:
-                    reason = f'开盘跌幅{open_rise*100:.2f}%过大'
+                if open_rise > max_open_rise:          # 追高 ✗
+                    reason = f'开盘涨幅{open_rise*100:.2f}% 超过上限{max_open_rise*100:.0f}%'
+                else:                                  # 杀跌 ✗
+                    reason = f'开盘跌幅{open_rise*100:.2f}% 超过下限{min_open_rise*100:.0f}%'
             else:
                 reason = ''
             
@@ -237,7 +245,7 @@ class BuyPreFilter:
                 'passed': passed,
                 'reason': reason,
                 'value': open_rise,
-                'threshold': f'{min_open_rise*100:.0f}% ~ {max_open_rise*100:.0f}%',
+                'threshold': f'{min_open_rise*100:.0f}% ~ {max_open_rise*100:.0f}%（双向 ±4% ✓）',
                 'today_open': today_open,
                 'yesterday_close': yesterday_close
             }
@@ -453,6 +461,73 @@ def add_buy_pre_filter_to_backtest_engine():
     return code_snippet
 
 
+# ==================== 涨停判定（★ 2026-10-08 用户口径 ✓）====================
+#   用户原话 ✓："**加仓不拦涨跌幅时，需要考虑如果开盘涨停无法加仓**" ✓
+#   ⇒ 这里放**唯一实现** ✓：板块涨停幅度 ✓ + 涨停价 ✓ + "某价是否已涨停" ✓。
+#   ⚠️ 为什么单独立在这 ✗✓：涨停口径要**多处共用** ✗✓ ——
+#     ① 加仓遇"开盘涨停 ⇒ 买不进"（回测 ✓ `backtest_engine._resolve_buy_execution` ✓）；
+#     ② 实盘**留痕**（T 日收盘涨停 ⇒ T+1 大概率挂不上 ✓ `strategy_runner` ✓）。
+#     各写一份 ⇒ 迟早分叉 ✗（本项目第 N 次教训 ✓）。
+
+#: 各板块**涨停幅度** ✓（纯前缀 + 名称判定 ✓，**不查库** ✗ —— 回测逐票逐日调用要够便宜 ✓）
+LIMIT_UP_PCT_ST = 0.05          #: ST / *ST ✓
+LIMIT_UP_PCT_MAIN = 0.10        #: 主板（沪深 60/00 ✓）
+LIMIT_UP_PCT_GROWTH = 0.20      #: 创业板 300/301 ✓ + 科创板 688/689 ✓
+LIMIT_UP_PCT_BJ = 0.30          #: 北交所（4/8 开头 ✓ / 920 ✓）
+
+
+def resolve_limit_up_pct(stock_code: str, stock_name: str = '') -> float:
+    """该股**涨停幅度** ✓（ST 5% ✓ / 双创 20% ✓ / 北交所 30% ✓ / 其它 10% ✓）
+
+    ⚠️ 判不出/异常 ⇒ 按**主板 10%** ✓（**保守方向** ✗✓：阈值偏大 ⇒ 更容易判成"没涨停" ✗
+      ⇒ 只是**少拦** ✓，**不会误杀** ✓）。
+    """
+    try:
+        c = str(stock_code or '').strip().upper().split('.')[0]
+        if 'ST' in str(stock_name or '').upper():        # ST / *ST ✓（名称带 ST ✓）
+            return LIMIT_UP_PCT_ST
+        if c[:3] in ('688', '689', '300', '301'):
+            return LIMIT_UP_PCT_GROWTH
+        if c[:1] in ('4', '8') or c[:3] == '920':        # 北交所 ✓
+            return LIMIT_UP_PCT_BJ
+    except Exception:
+        pass
+    return LIMIT_UP_PCT_MAIN
+
+
+def limit_up_price(prev_close: float, stock_code: str, stock_name: str = '') -> float:
+    """**涨停价** ✓ = 前收 ×(1+幅度) ✓，**四舍五入到分** ✓（与交易所口径一致 ✓）
+
+    异常/前收非正 ⇒ 返回 `0.0` ✓（调用方据此**放行** ✗✓ —— 宁可不拦 ✓，不误杀 ✓）。
+    """
+    from decimal import ROUND_HALF_UP, Decimal
+    try:
+        pc = float(prev_close)
+        if pc <= 0:
+            return 0.0
+        pct = resolve_limit_up_pct(stock_code, stock_name)
+        v = Decimal(str(pc)) * (Decimal('1') + Decimal(str(pct)))
+        return float(v.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+    except Exception:
+        return 0.0
+
+
+def is_limit_up(price, prev_close, stock_code: str, stock_name: str = '',
+                tol: float = 0.005) -> bool:
+    """`price` **是否已到涨停** ✓（`tol` = 半分钱容差 ✓，吃掉浮点误差 ✗✓）
+
+    ⚠️ 用途 ✓：① 回测判"执行日**开盘**涨停 ⇒ 加仓买不进"✓；② 实盘 T 日**收盘涨停**留痕 ✓。
+    ⚠️ 取不到涨停价 ⇒ `False` ✓（**放行** ✗✓，不误杀 ✓）。
+    """
+    try:
+        lu = limit_up_price(prev_close, stock_code, stock_name)
+        if lu <= 0 or price is None:
+            return False
+        return float(price) >= lu - float(tol)
+    except Exception:
+        return False
+
+
 if __name__ == '__main__':
     # 测试用例
     import numpy as np
@@ -466,7 +541,7 @@ if __name__ == '__main__':
     
     # 测试1: 形态正常（规则1/2/3 均达标），但近30日无涨停 -> 应该不通过（规则4：无涨停基因）
     print("\n【测试1】形态正常但近30日无涨停 - 应该不通过（规则4：无涨停基因）")
-    # 目标：前20日最低点到今日涨幅<50%，开盘涨跌幅在±4%内，BIAS5<7 —— 规则1/2/3 均达标
+    # 目标：前20日最低点到今日涨幅<50%，开盘涨跌幅在 ±4% 内（★ 2026-10-08：双向 ✓），BIAS5<7 —— 规则1/2/3 均达标
     # 数据设计：30天都在10元附近波动，close=10.05，MA5≈10.05，BIAS5≈0
     # 注意：本组数据近30日无涨停（无涨幅>9.5%的交易日），规则4 不通过，故最终判定为不通过
     
@@ -539,8 +614,9 @@ if __name__ == '__main__':
         r = result3['details']['open_rise']
         print(f"  详情: 开盘涨幅={r.get('value')*100:.2f}%")
     
-    # 测试4: 开盘跌幅超过-4% - 应该不通过
-    print("\n【测试4】开盘跌幅超-4% - 应该不通过")
+    # ★【2026-10-08 用户口径 ✓ 自测同步】测试4: 开盘跌幅 -5% —— **应该不通过** ✗（双向 ✓）
+    #   （口径：**双向控制 ±4%** ✓；-5% < -4% ⇒ 杀跌 ✗ ⇒ 拦 ✓）
+    print("\n【测试4】开盘跌幅 -5% - 应该不通过（双向 ±4% ✓）")
     # 昨天收盘10元，今日开盘9.5元，跌幅5%
     base_prices4 = [9.5]  # 今天开盘低开5%
     for i in range(29):

@@ -1323,8 +1323,11 @@ async function executeBacktestBatch() {
       score_threshold: 60,
       buy_amount: 100000,
       max_daily_buys: 5,
-      stop_loss: -0.05,
-      take_profit: 0.15,
+      // ★【2026-10-09 单位统一 ✓】兜底默认也用**百分数** ✗✓（原 `-0.05 / 0.15` 是"小数"写法 ✗
+      //   ⇒ 一旦配置读不到、又原样透传给后端 ⇒ 会被当成 **-0.05% / 0.15%** ✗✗
+      //      = **等于没有止损止盈** ✓ —— 属真 bug ✓，一并修正 ✓）
+      stop_loss: -6,
+      take_profit: 30,
       max_hold_days: 10
     };
 

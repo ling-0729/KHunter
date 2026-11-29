@@ -48,6 +48,14 @@ reports/
 # 但本地工作区版本含飞书 App Secret 等真实凭据 → 【禁止提交该文件】。
 # 已配置 .git/hooks/pre-commit 防护，误暂存时提交会被阻止。
 # 需要修改远端默认配置请改 config/config.yaml.template 并同步脱敏内容。
+#
+# 【2026-11-29】用户要求：config/config.yaml 远端保留（脱敏版不动），本地修改不再上传。
+#   实施方式：git update-index --skip-worktree config/config.yaml
+#     ⇒ 本地改动不会被 git add/commit 收走 ✓，远端版本保持原样 ✓
+#   临时恢复跟踪（确需提交配置结构变更时）：
+#     git update-index --no-skip-worktree config/config.yaml
+#   恢复后务必先脱敏，再提交；提交完立即重新 --skip-worktree。
+#   注意：git pull 若远端该文件变更会冲突，届时同样先 --no-skip-worktree 处理。
 config/tushare_config.json
 config/87659999.json
 config/87659999_decrypted.json
@@ -223,3 +231,14 @@ start.zip
 #   ⚠️ 如日后要恢复：`git checkout 1.7.0 -- wsgi.py start_prod.bat` ✓（历史里一直有 ✓）
 /wsgi.py
 /start_prod.bat
+
+# ===== 2026-11-29 工作区卫生：临时报告 / 研究备份 / 运行数据备份 / 二进制文档不入库 =====
+#   用户要求 ✓：只加忽略规则，文件**保留在本地磁盘**（不从磁盘删除 ✓）。
+#   ⚠️ `data/backups/backtest_metrics_before_20260922_085318.json` **早已被跟踪** ✗，
+#      忽略规则对已跟踪文件**无效** ⇒ 其后续修改仍会出现在 git status；
+#      如需彻底忽略 ⇒ `git rm --cached` 并另行确认（会从远端消失）。
+/_rpt_tmp/
+/config/_backup_research_*/
+/config/095c73f4b3bb4f8f.md
+/data/backups/*.json
+*.docx

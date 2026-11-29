@@ -473,6 +473,145 @@ def get_authoritative_dates(start_date: Optional[str] = None,
     return [], 'none'
 
 
+# ------------------------------------------------------------------ K 线兜底日历
+
+def _weekday_ratio_ok(dates, start_date: str, end_date: str,
+                      ratio: float = 0.8) -> bool:
+    """★ 兜底数据的"值不值得采信"粗判据 ✓：`len(dates) ≥ 区间工作日数 × ratio` ✓
+
+    ⚠️ 与 `BacktestEngine._calendar_coverage_insufficient` **同口径（80% ✓）但不是同一函数** ✗✓：
+      本模块在**更底层** ✓ ⇒ 反向 import 回测引擎会成环 ✗ ⇒ 各留一份 ✓。
+      两者用途不同 ✗✓：那边判"**残历要拦**"✓；这边判"**兜底数据够不够（免得把
+      '库里只有 1 天'当成权威补进去 ✗）**"✓ —— 方向都**保守** ✓：
+      不达标 ⇒ **不修** ✗ ⇒ 仍由上层硬闸门**终止** ✓（绝不"补一半就放行"✗）。
+    """
+    from datetime import timedelta
+    try:
+        d0 = datetime.strptime(start_date, '%Y-%m-%d').date()
+        d1 = datetime.strptime(end_date, '%Y-%m-%d').date()
+        if d1 < d0:
+            return False
+        wd = sum(1 for i in range((d1 - d0).days + 1)
+                 if (d0 + timedelta(days=i)).weekday() < 5)
+        if wd <= 2:
+            return True                     # 极短区间不做覆盖判定 ✓
+        return len({str(d) for d in (dates or [])}) >= wd * ratio
+    except Exception:
+        return False
+
+
+def kline_derived_dates(start_date: str, end_date: str, conn=None) -> List[str]:
+    """从本机 `stock_kline` 的 DISTINCT date 取交易日 ✓（**纯离线** ✓，不联网 ✗）
+
+    ★★【2026-10-10 用户要求 ✓】★★
+      用户原话 ✓："**日历存在问题时，建议通过在线连接 tushare 或者通过数据库
+        kline 表修复。**" ✓
+
+    为什么可信 ✓（已实测取证 ✓）：A 股日线**只在真交易日**才有行 ✓ ⇒
+      `stock_kline.date` 的 distinct 值**就是**交易日 ✓——
+      实测 ✓：其 2026 段与"已被 akshare 校准过"的本地日历缓存**逐日完全一致** ✓
+      （库有缓存无 = 空 ✓／缓存有库无 = 空 ✓），且 2021~2025 各年 242~243 日 ✓
+      （= A 股真实交易日数 ✓）。
+
+    ⚠️ **必须知道的单调性风险** ✗✓：若某**整天**在库里缺失（采集漏日 ✗），
+      本函数也会跟着缺那一天 ✗ ⇒ 故**必须**再过 `_weekday_ratio_ok` 复核 ✓
+      （见 `repair_calendar_from_kline` ✓），且上层"残历硬闸门"**照旧**是最后一道 ✓
+      （本函数**不**负责放行 ✗✓）。
+    ⚠️ **周末行一律剔除** ✗：A 股周末从不交易 ✓ ⇒ 出现即说明 `stock_kline` 表脏 ✗
+      ⇒ 剔掉 + 记 ERROR ✓（宁可少不可错 ✓；并提示去查写入方 ✓）。
+    """
+    try:
+        if conn is None:
+            from utils.global_db import get_global_db
+            conn = get_global_db().connect()
+        rows = conn.execute(
+            'SELECT DISTINCT date FROM stock_kline WHERE date >= ? AND date <= ? '
+            'ORDER BY date', (start_date, end_date)).fetchall()
+        out, weekend = [], []
+        for r in rows:
+            d = str(r[0])[:10]
+            try:
+                if datetime.strptime(d, '%Y-%m-%d').weekday() >= 5:
+                    weekend.append(d)
+                    continue
+            except ValueError:
+                continue                     # 无法解析的脏值 ⇒ 不用 ✗
+            out.append(d)
+        if weekend:
+            logger.error(f'交易日历兜底：stock_kline 出现周末日期 ✗ {weekend[:5]}'
+                         f'（共 {len(weekend)} 个）⇒ **已全部剔除** ✗（请检查该表写入方 ✓）')
+        return out
+    except Exception as e:
+        logger.warning(f'交易日历兜底：读取 stock_kline 失败 ✗ {e}')
+        return []
+
+
+def repair_calendar_from_kline(start_date: str, end_date: str, dates=None,
+                               conn=None, ratio: float = 0.8,
+                               sync_table: bool = True) -> dict:
+    """★★【2026-10-10 用户要求 ✓】**日历兜底修复：在线权威 → 本机 K 线表** ✗→✓ ★★
+
+    用户原话 ✓："**日历存在问题时，建议通过在线连接 tushare 或者通过数据库 kline
+      表修复。**" ✓
+
+    **两源的先后（唯一口径 ✓，所有调用方共用 ✓）**：
+      ① **在线权威** ✓：akshare → Tushare ✓（见 `get_authoritative_dates` ✓；
+         Tushare 需 token ✓、akshare 免 token ✓）；
+         ⚠️ **回测期间离线闸门**（`utils/online_guard` ✓）会让在线源**必然失败** ✗
+         ⇒ 回测里真正救场的是② ✓（实测 ✓：15:44 那次就是靠②过的闸 ✓）。
+      ② **本机 `stock_kline` 表** ✓：纯离线 ✓（见 `kline_derived_dates` ✓），
+         且**必须先过自检**（`_weekday_ratio_ok` ✓）才采信 ✓。
+    两源都取不到 / 兜底不过自检 ⇒ **不修** ✗（`ok=False` ✓）⇒ 由上层硬闸门
+      **终止** ✓（宁可不跑，也不出静默错误的结果 ✓）。
+
+    ⚠️ 本函数**只修"日历骨架"** ✗✓：日历不参与任何买卖判定 ✓，与"信号日/执行日"
+      铁律无关 ✓（判定仍只看信号日及之前 ✓）。
+
+    Args:
+        start_date / end_date: 需要覆盖的区间（YYYY-MM-DD ✓）
+            ⚠️ 回测调用方应传**扩展区间**（回测起点 − 60 天 ✓）—— 那才是硬闸门的判据区间 ✓
+        dates: 现有日历（None ⇒ 交给 `save_trading_dates` 与**文件**做并集 ✓）
+        conn: sqlite 连接（None ⇒ 取全局库 ✓）
+        ratio: 兜底数据自检阈值 ✓（默认 0.8 ✓，与粗判据同口径 ✓）
+        sync_table: 是否顺带把修好的日历**落库** `trade_calendar` 表 ✓（best-effort ✓；
+            因为 `utils/local_calendar.load_local_trade_dates` **优先读该表** ✗✓ ⇒
+            不回填的话，实盘侧的"最近 N 个交易日"仍会看到旧表 ✗）
+
+    Returns:
+        dict: {'ok': bool, 'source': str, 'derived': int, 'total': int,
+               'dates': [...], 'reason': str}
+    """
+    derived = kline_derived_dates(start_date, end_date, conn)
+    if not derived:
+        return {'ok': False, 'source': 'stock_kline', 'derived': 0, 'total': 0,
+                'dates': [], 'reason': 'K 线库该区间内没有任何交易日 ✗'}
+    if not _weekday_ratio_ok(derived, start_date, end_date, ratio):
+        return {'ok': False, 'source': 'stock_kline', 'derived': len(derived),
+                'total': len(derived), 'dates': [],
+                'reason': (f'K 线库该区间只有 {len(derived)} 日 ✗，'
+                           f'未达工作日数 × {ratio:g} 的自检线 ⇒ **拒绝采信** ✗')}
+    merged = sorted({str(d) for d in (dates or [])} | set(derived))
+    save_trading_dates(merged, source='repair:stock_kline')
+    logger.warning(f'交易日历已用**本机 K 线表**兜底修复 ✓ {start_date} ~ {end_date}：'
+                   f'库内 {len(derived)} 日，与现有日历并集后 {len(merged)} 日 '
+                   f'（来源标记 repair:stock_kline ✓；缓存已原子写回 ✓）')
+    if sync_table:
+        try:
+            from utils.data_collectors.local_data_collectors import CalendarCollector
+            if conn is None:
+                from utils.global_db import get_global_db
+                conn = get_global_db().connect()
+            cc = CalendarCollector(conn, state_dir='data/logs/collector_state')
+            cc.ensure_schema()
+            res = cc.sync_from_local_cache()
+            logger.warning(f'交易日历已同步落库 `trade_calendar` ✓ {res}'
+                           f'（实盘 `local_calendar` 优先读该表 ✓）')
+        except Exception as e:
+            logger.warning(f'交易日历落库同步失败（**不影响缓存 ✓**）: {e}')
+    return {'ok': True, 'source': 'stock_kline', 'derived': len(derived),
+            'total': len(merged), 'dates': merged, 'reason': ''}
+
+
 def verify_calendar_coverage(dates, start_date: str, end_date: str,
                              authority: Optional[List[str]] = None) -> dict:
     """校验交易日列表在 [start_date, end_date] 内的**完整性**
@@ -550,6 +689,21 @@ def ensure_calendar_coverage(start_date: str, end_date: str, dates=None,
             raise RuntimeError(f"交易日历缺失 {len(report['missing'])} 日且未启用自动补齐")
         return cur
     auth, src = get_authoritative_dates(start_date, end_date)
+    if not auth:
+        # ★★【2026-10-10 用户要求 ✓】**在线权威不可用 ⇒ 改用本机 K 线表** ✗→✓ ★★
+        #   用户原话 ✓："日历存在问题时，建议通过**在线连接 tushare** 或者通过
+        #     **数据库 kline 表**修复。" ✓
+        #   ⚠️ 回测期间**离线闸门**会让 akshare/Tushare **必然失败** ✗
+        #     ⇒ 这一支才是回测里真正救场的那条 ✓（与回测闸门共用同一实现 ✓）。
+        _rep = repair_calendar_from_kline(start_date, end_date, dates=cur)
+        if _rep.get('ok'):
+            auth = _rep.get('dates') or []
+            src = 'stock_kline'
+            logger.warning(f'交易日历缺失 {len(report["missing"])} 日，且在线权威不可用 ✗ '
+                           f'⇒ 已改用**本机 K 线表**兜底 ✓（{len(auth)} 日）')
+        else:
+            logger.error(f'交易日历缺失 {len(report["missing"])} 日，在线权威不可用 ✗，'
+                         f'本机 K 线兜底亦不可用 ✗（{_rep.get("reason")}）')
     if not auth:
         if strict:
             raise RuntimeError(f"交易日历缺失 {len(report['missing'])} 日且权威源不可用，"

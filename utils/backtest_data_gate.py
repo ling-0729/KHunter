@@ -390,19 +390,26 @@ def check_index_adx(conn, start: str, end: str, required: bool = False,
         item['warmup_ok'] = False
         return _fail(f'区间 {s} ~ {e} 内无 {index_code} 的 ADX ✗（表内共 {total} 行 ✓）')
 
-    # ② **起点覆盖 + 预热** ✓（§5.6「数据起点 ≤ 回测起点」✓）
+    # ② **起点前覆盖** ✓ —— ★★【2026-10-09 REQ-2026-009 ✓】**已降级为"只提示"** ✗→✓ ★★
+    #   ⚠️ 为什么不再硬拦 ✗✓：本项原为"**状态可复现性**"而设 ✗ —— 旧 `RegimeRouter`
+    #     的 `band`（迟滞 ✗）/`dir`（两日同向 ✗）是**逐日递推**的 ✗ ⇒ 起点前不覆盖
+    #     就会"同一天档位随回测起点而变"✗；**新判据**（大盘 ADX 三档 ✓，见 REQ-2026-009）
+    #     **逐日独立可判** ✓ ⇒ 该前提**不再成立** ✗ ⇒ 硬拦属**误伤** ✗
+    #     （会把本来能跑的回测直接拦死 ✗）。
+    #   ⇒ 保留"**提醒**"✓（历史覆盖度仍是好习惯 ✓），但**绝不阻断** ✗✓。
     warm_ok = (first is not None and str(first) <= s) and pre >= int(min_warmup_days)
     item['warmup_ok'] = bool(warm_ok)
     if not warm_ok:
-        why = (f'数据起点 {first} ✗ **晚于**回测起点 {s} ✗'
+        why = (f'数据起点 {first} ✗ 晚于回测起点 {s} ✗'
                if (first is None or str(first) > s) else
-               f'起点前仅 {pre} 个交易日 ✗ < 需 {min_warmup_days} ✓')
-        return _fail(
-            f'【状态预热不足 ✗】{why} ⇒ `RegimeRouter` 的 `band/dir/cooled` '
-            f'**不可复现** ✗（同一天同一 ADX 会得出不同 regime ✗）。'
-            f'请先回填指数 ADX 历史 ✓（详见设计说明书 §5.8 ✓）：'
-            f'`python tools/backfill_index_adx.py` ✓（**复用** `MarketIndexADX.calculate()` '
-            f'同一口径 ✓、**只增不改** ✓、带交叉验证 ✓）')
+               f'起点前仅 {pre} 个交易日 ✗ < 建议 {min_warmup_days} ✓')
+        item['ok'] = True                     # ★ **不阻断** ✗✓
+        item['warn'] = True
+        item['detail'] = (
+            f'【提示 ✓，**不阻断** ✗】{why}。'
+            f'⚠️ 判档判据已改为"**大盘 ADX 三档**"（`rule_id` ✓，见设计说明书 REQ-2026-009 ✓）'
+            f'⇒ **逐日独立可判** ✓ ⇒ **不再要求**"起点前预热" ✗✓'
+            f'（如需历史更完整 ✓：`python tools/backfill_index_adx.py` ✓ 可回填 ✓）')
     return item
 
 
@@ -421,12 +428,15 @@ def fingerprint_tables(conn, tables: Dict[str, Dict]) -> Dict:
     for name, spec in tables.items():
         table = spec['table']
         entry = {'table': table}
-        if not _table_exists(conn, table):
-            entry.update({'rows': 0, 'hash': 'absent'})
-            out[name] = entry
-            continue
-        date_col = spec.get('date_col') or _date_col(conn, table, ('trade_date', 'date'))
+        # ★【2026-10-08】**整段兜底** ✗→✓：原先 `_table_exists` / `_date_col` 在 `try` **之外** ✗
+        #   ⇒ 库一旦损坏（`malformed` ✓）就抛**裸异常**冲出 `run_gate` ✗ ⇒
+        #   用户看到原始堆栈 ✗、**拿不到任何处置指引** ✗✓（与本次报障同因 ✓）。
         try:
+            if not _table_exists(conn, table):
+                entry.update({'rows': 0, 'hash': 'absent'})
+                out[name] = entry
+                continue
+            date_col = spec.get('date_col') or _date_col(conn, table, ('trade_date', 'date'))
             rows = conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
             dmin = dmax = None
             if date_col:
@@ -507,6 +517,84 @@ def _today_hint(missing: Sequence[str], end: str, now=None) -> str:
             f'`utils/trade_date_utils.resolve_end_date_for_data` ✓）')
 
 
+# ------------------------------------------------------- 数据库损坏识别（2026-10-08 新增 ✓）
+
+#: 「**数据库文件损坏**」类异常的特征串 ✓ —— ⚠️ 这类报错**不是"数据没更新"** ✗✓
+#:   （2026-10-08 另一用户实测原文：`database disk image is malformed` ✓）
+DB_CORRUPTION_MARKERS = (
+    'malformed',                # database disk image is malformed ✓（最常见 ✓）
+    'not a database',           # file is not a database ✓（文件被替换 / 根本不是 SQLite ✓）
+    'file is encrypted',        # file is encrypted or is not a database ✓
+    'database corruption',
+    'disk i/o error',           # 坏道 / 网盘同步撕裂 ✓
+    'database or disk is full',
+)
+
+
+def detect_db_corruption(items: Dict[str, Dict]) -> str:
+    """★ 从闸门各校验项里**嗅出"数据库文件损坏"** ✓（返回首个证据串 ✓；无则 `''` ✓）
+
+    ⚠️ 动机 ✗✓（2026-10-08 **另一用户**回测报障 ✓）：
+      库文件损坏时各项统计报 `统计 stock_kline.adx 失败 ✗: database disk image is malformed` ✗，
+      而闸门**一律**按"数据缺"给指引 ✗ ⇒ 让用户"**去跑数据更新补齐本地数据**" ✗ ——
+      对坏库**完全无效** ✗（还会继续往坏库里写 ✗，可能把现场弄得更难抢救 ✗）。
+    ⇒ 单独识别 ✓ ⇒ 换成**正确处置指引** ✓（见 `_db_corruption_hint` ✓）。
+
+    Args:
+        items: `run_gate` 的 `items` ✓（每项含 `detail` ✓）
+    Returns:
+        证据串 ✓（形如 `个股 ADX 覆盖: malformed` ✓）；无损坏迹象 ⇒ `''` ✓
+    """
+    for item in (items or {}).values():
+        text = f'{item.get("detail") or ""} {item.get("error") or ""}'.lower()
+        for marker in DB_CORRUPTION_MARKERS:
+            if marker in text:
+                name = item.get('name') or item.get('table') or '?'
+                return f'{name}: {marker}'
+    return ''
+
+
+def _db_corruption_hint(evidence: str) -> str:
+    """库损坏时的**处置指引** ✓（纯文案 ✓，不参与任何判定 ✗）
+
+    ⚠️ 与 `_today_hint` 的区别 ✓：那条应对"**缺今天**"✓（改终点 / 等收盘 ✓）；
+    本条应对"**文件坏了**"✗ ⇒ 必须**先保现场 → 体检 → 恢复** ✓，**重跑数据更新没用** ✗。
+    """
+    return (f'\n  ❌ 判定 ✗：**本地数据库文件已损坏** ✗（证据：{evidence} ✓）—— '
+            f'**这不是"数据没更新"** ✗ ⇒ 重跑"数据更新/初始化"**无效** ✓\n'
+            f'     （且向坏库继续写可能让现场更难抢救 ✗✓）。请按顺序处理 ✓：\n'
+            f'     ① **停掉所有进程** ✓（web / 调度器 / 回测 / 数据更新 ✓）；\n'
+            f'     ② **先保现场** ✓：把 `data/stock_selection.db` 与同名 `-wal`/`-shm` '
+            f'**三件一起**另存一份 ✓（勿就地覆盖 ✗）；\n'
+            f'     ③ **体检** ✓：`PRAGMA quick_check;`（`sqlite3` 命令行 ✓，或 Python 以 '
+            f'`file:…?mode=ro` **只读**打开 ✓）；\n'
+            f'     ④ **恢复** ✓（三选一）：\n'
+            f'        · 有自洽备份 ✓（`*.bak-migrate-*` ✓，新版为**单文件** ✓）⇒ 用它替换 ✓，'
+            f'⚠️ **替换前先删掉同名 `-wal`/`-shm`** ✗✓（否则旧 WAL 会被重放 ⇒ '
+            f'**状态混搭** ✗ —— 实测这种混搭**不会报错** ✗，只会静默给出错库 ✗✓）；\n'
+            f'        · 抢救存量 ⇒ `sqlite3 坏库 ".recover" | sqlite3 新库` ✓；\n'
+            f'        · **最稳** ✓ ⇒ 把坏库改名 ✗ → 重启服务自动重建 ✓ → 跑一次"数据更新"重灌 ✓；\n'
+            f'     ⑤ **复核** ✓：`quick_check` 返回 `ok` ✓ 后重跑回测 ✓；\n'
+            f'     ⚠️ 若**反复损坏** ✗ ⇒ 检查：数据目录是否在**网盘/同步盘**上 ✗、'
+            f'杀毒是否锁库 ✗、是否**多进程同时写**✗（升级路径见 ⑥：备份已改为 WAL 安全 ✓）')
+
+
+def _safe_item(name: str, fn, *args, **kwargs) -> Dict:
+    """★ 把**任何**校验异常转成"该项失败" ✗→✓（不让 SQL 异常裸奔出闸门 ✗）
+
+    ⚠️ 动机 ✗✓：原先只有 `check_adx` / `check_index_adx` 自己 try ✓ ——
+      `check_moneyflow` / `check_fundamental` / `check_event` **无兜底** ✗
+      ⇒ 库一坏就抛**原始** `sqlite3.DatabaseError` ✗ ⇒ 用户看到**裸报错** ✗、
+      **拿不到处置指引** ✗（2026-10-08 那台恰好坏在 ADX 侧 ✓ 才显成"统计失败" ✓）。
+    ⇒ 统一包一层 ✓ ⇒ 损坏一律变成**可读的校验项** ✓ ⇒ 由 `detect_db_corruption` 统一接管 ✓。
+    """
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:
+        logger.error(f'【回测数据闸门】{name} 校验异常 ✗: {e}')
+        return {'name': name, 'ok': False, 'detail': f'校验异常 ✗: {e}'}
+
+
 def run_gate(conn, start: str, end: str, trade_dates: Sequence[str],
              strict: bool = True, min_rows_per_day: int = MONEYFLOW_MIN_ROWS_PER_DAY,
              skip: Optional[Sequence[str]] = None,
@@ -531,17 +619,20 @@ def run_gate(conn, start: str, end: str, trade_dates: Sequence[str],
     """
     skip = set(skip or ())
     items: Dict[str, Dict] = {}
+    # ★【2026-10-08】各项**统一包 `_safe_item`** ✗→✓：任何读取异常都变成"该项失败" ✓
+    #   ⇒ 库损坏时不会抛裸异常 ✗，而是进入下面 `detect_db_corruption` 的**正确指引** ✓
     if 'calendar' not in skip:
-        items['calendar'] = check_calendar(trade_dates)
+        items['calendar'] = _safe_item('交易日历', check_calendar, trade_dates)
     if 'moneyflow' not in skip:
-        items['moneyflow'] = check_moneyflow(conn, trade_dates, min_rows_per_day)
+        items['moneyflow'] = _safe_item('个股资金流向', check_moneyflow,
+                                       conn, trade_dates, min_rows_per_day)
     if 'fundamental' not in skip:
-        items['fundamental'] = check_fundamental(conn, start, end)
+        items['fundamental'] = _safe_item('财务/基本面', check_fundamental, conn, start, end)
     if 'event' not in skip:
-        items['event'] = check_event(conn, start, end)
+        items['event'] = _safe_item('公告事件', check_event, conn, start, end)
     # 【2026-09-27 §5.2/S2】个股 ADX 覆盖 ✓（**只拦"真缺口"** ✓；预热期 NULL **不算缺** ✓）
     if 'adx' not in skip:
-        items['adx'] = check_adx(conn, start, end)
+        items['adx'] = _safe_item('个股 ADX 覆盖', check_adx, conn, start, end)
     # 【2026-09-27 §5.6/§5.8】大盘指数 ADX **起点覆盖 + 状态预热** ✓
     #   `required` 由调用方给 ✓（有 `RegimeRouter` 的引擎才硬拦 ✗ ⇒ 不误伤普通回测 ✓）
     if 'index_adx' not in skip:
@@ -556,19 +647,12 @@ def run_gate(conn, start: str, end: str, trade_dates: Sequence[str],
         _codes = [str(c).strip() for c in (index_codes or [INDEX_ADX_DEFAULT_CODE])
                   if str(c).strip()]
         _primary = _codes[0] if _codes else INDEX_ADX_DEFAULT_CODE
-        items['index_adx'] = check_index_adx(conn, start, end,
-                                             required=index_adx_required,
-                                             index_code=_primary)
-        for _c in _codes[1:]:
-            if _c == _primary or ('index_adx:' + _c) in items:
-                continue
-            _it = check_index_adx(conn, start, end, required=False, index_code=_c)
-            _it['name'] = f'大盘指数 ADX（板块回退用 ✓ {_c}）'
-            _it['board_fallback_index'] = True
-            items['index_adx:' + _c] = _it
-            if _it.get('warn'):
-                logger.warning(f'【回测数据闸门】板块回退指数 {_c} 未达标 ✓（**不阻断** ✓）：'
-                               f'{_it.get("detail")}')
+        items['index_adx'] = _safe_item('大盘指数 ADX', check_index_adx, conn, start, end,
+                                       required=index_adx_required,
+                                       index_code=_primary)
+        # 【2026-11-12 用户要求 ✓】**板块回退已删** ⇒ 闸门清单恒为**主指数** ✓
+        #   （原「_codes[1:] 只提醒不阻断」分支已随之删除 ✓；
+        #     `index_codes` 参数仍收着，只为兼容旧调用方 ✓）
 
     missing: List[str] = []
     for key, item in items.items():
@@ -594,7 +678,19 @@ def run_gate(conn, start: str, end: str, trade_dates: Sequence[str],
         #   原文案会**误导** ✗✓（用户实测 08:47 开盘前跑回测 ✗）：当日数据（资金流 /
         #   K 线 / 大盘 ADX ✓）**收盘后**才采集入库 ✗ ⇒ 此刻"去运行数据更新"**也取不到** ✗
         #   ⇒ 必须给出"改终点 / 等收盘"两条**真出路** ✓。
-        tail += _today_hint(missing, end)
+        # ★★【2026-10-08】**先判"库是不是坏了"** ✗→✓ ★★
+        #   用户回测报障原文 ✓（另一台机器 ✓）：`统计 stock_kline.adx 失败 ✗:
+        #     database disk image is malformed` ✗ —— 这是**文件级损坏** ✗，
+        #   而上面那句"请运行数据更新补齐本地数据"✗ **对坏库无效** ✗（还会继续往坏库写 ✗）。
+        #   ⇒ 命中损坏迹象时，**换成处置指引** ✓，且**不再叠加"缺今天"提示** ✗✓
+        #     （坏库才是真因 ✓，掺杂两条指引只会把人带偏 ✗）。
+        _corrupt = detect_db_corruption(items)
+        if _corrupt:
+            logger.error(f'【回测数据闸门】**检测到数据库文件损坏** ✗ 证据: {_corrupt} ✓'
+                         f'（这不是"数据没更新" ✗，请勿重跑数据更新 ✓）')
+            tail += _db_corruption_hint(_corrupt)
+        else:
+            tail += _today_hint(missing, end)
         report['message'] = f'{head}\n{body}\n{tail}'
         if strict:
             raise RuntimeError(report['message'])

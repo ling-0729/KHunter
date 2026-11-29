@@ -4,6 +4,7 @@
 import tushare as ts
 import pandas as pd
 import numpy as np
+import requests
 import logging
 from pathlib import Path
 from typing import Optional, Tuple
@@ -24,6 +25,12 @@ INDEX_NAME_MAP = {
     '000300': '沪深300',
     '000985': '中证全指',
 }
+
+# 腾讯财经日线（Tushare 不可用时的降级通道）
+#   地址参数：symbol,day,起始日,结束日,最多返回根数,qfq
+#   返回 data[symbol]['day'] = [[日期, 开, 收, 高, 低, 量], ...]（升序）
+TENCENT_KLINE_URL = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get'
+TENCENT_MAX_BARS = 640           # 腾讯单次最多返回约 640 根日线（约 2.5 年）
 
 
 class IndexDataFetcher:
@@ -79,6 +86,77 @@ class IndexDataFetcher:
         
         logger.info(f"IndexDataFetcher 初始化完成，指数: {self.index_name}({self.index_code})")
     
+    def _tencent_symbol(self) -> str:
+        """ts_code → 腾讯行情代码：000985.CSI → sh000985，399006.SZ → sz399006"""
+        suffix = (self.index_suffix or 'SH').upper()
+        # .CSI 为中证指数（沪市口径），与 .SH 同用 sh 前缀
+        prefix = 'sz' if suffix == 'SZ' else 'sh'
+        return f'{prefix}{self.index_code}'
+
+    def _fetch_from_tencent(self, start_date: str, end_date: str) -> Optional[pd.DataFrame]:
+        """从腾讯财经获取指数日线（Tushare 失败/空数据时降级使用）
+
+        返回结构与 Tushare index_daily 对齐：date/open/close/high/low/volume/amount/change_pct。
+        腾讯日线不含成交额与涨跌幅 ⇒ amount 置 NaN，change_pct 由收盘价推算。
+        """
+        symbol = self._tencent_symbol()
+        start = f'{start_date[:4]}-{start_date[4:6]}-{start_date[6:]}'
+        end = f'{end_date[:4]}-{end_date[4:6]}-{end_date[6:]}'
+        try:
+            resp = requests.get(
+                TENCENT_KLINE_URL,
+                params={'param': f'{symbol},day,{start},{end},{TENCENT_MAX_BARS},qfq'},
+                timeout=15)
+            resp.raise_for_status()
+            payload = resp.json()
+            node = (payload.get('data') or {}).get(symbol) or {}
+            bars = node.get('day') or node.get('qfqday') or []
+        except Exception as e:
+            logger.error(f"腾讯财经获取{self.index_name}指数数据异常: {e}")
+            return None
+
+        if not bars:
+            logger.error(f"腾讯财经获取{self.index_name}指数数据为空: {symbol} {start}~{end}")
+            return None
+
+        rows = []
+        for bar in bars:
+            if not bar or len(bar) < 6:
+                continue
+            try:
+                rows.append({
+                    'date': bar[0],
+                    'open': float(bar[1]),
+                    'close': float(bar[2]),
+                    'high': float(bar[3]),
+                    'low': float(bar[4]),
+                    'volume': float(bar[5]),
+                })
+            except (TypeError, ValueError):
+                continue
+
+        if not rows:
+            logger.error(f"腾讯财经{self.index_name}指数数据解析为空: {symbol}")
+            return None
+
+        df = pd.DataFrame(rows)
+        df['date'] = pd.to_datetime(df['date'])
+        df = df.drop_duplicates(subset='date').sort_values('date').reset_index(drop=True)
+        # 严格按请求区间截取（腾讯会返回区间外数据）
+        df = df[(df['date'] >= pd.to_datetime(start)) &
+                (df['date'] <= pd.to_datetime(end))].reset_index(drop=True)
+        if df.empty:
+            logger.error(f"腾讯财经{self.index_name}指数数据不在请求区间: {symbol} {start}~{end}")
+            return None
+
+        df['amount'] = np.nan
+        df['change_pct'] = df['close'].pct_change() * 100
+        df = df[['date', 'open', 'close', 'high', 'low', 'volume', 'amount', 'change_pct']]
+        logger.warning(
+            f"腾讯财经降级成功: {self.index_name}({symbol}) {len(df)} 条, "
+            f"最新 {df['date'].iloc[-1].strftime('%Y%m%d')}")
+        return df
+
     def fetch_index_data(self, start_date: str = None, end_date: str = None, 
                          use_cache: bool = True) -> Optional[pd.DataFrame]:
         """
@@ -108,22 +186,33 @@ class IndexDataFetcher:
                 logger.info(f"从缓存加载指数数据: {cache_key}")
                 return pd.read_json(StringIO(cached_data))
         
+        logger.info(f"获取{self.index_name}指数数据: {start_date} ~ {end_date}")
+
+        # ① 主通道：Tushare index_daily
+        #    ⚠️ Tushare API 故障时（如 2026-11-18 网关返 502）SDK 不抛异常，而是返回空 DataFrame，
+        #       因此“空数据”和“异常”都必须降级，不能只兜异常。
+        df = None
         try:
-            # 使用tushare获取指数数据
-            logger.info(f"获取{self.index_name}指数数据: {start_date} ~ {end_date}")
-            
-            # 初始化tushare
             pro = ts.pro_api()
-            
-            # tushare指数数据接口（使用完整ts_code，如 932000.CSI / 000852.SH）
-            df = pro.index_daily(ts_code=self.ts_code, 
-                                start_date=start_date, 
-                                end_date=end_date)
-            
+            df = pro.index_daily(ts_code=self.ts_code,
+                                 start_date=start_date,
+                                 end_date=end_date)
             if df is None or df.empty:
-                logger.error(f"获取{self.index_name}指数数据失败: 数据为空")
+                logger.warning(f"Tushare 返回{self.index_name}指数数据为空，尝试腾讯财经降级")
+                df = None
+        except Exception as e:
+            logger.warning(f"Tushare 获取{self.index_name}指数数据异常，尝试腾讯财经降级: {e}")
+            df = None
+
+        source = 'tushare'
+        # ② 降级通道：腾讯财经
+        if df is None:
+            df = self._fetch_from_tencent(start_date, end_date)
+            source = 'tencent'
+            if df is None or df.empty:
+                logger.error(f"获取{self.index_name}指数数据失败: Tushare 与腾讯财经均无数据")
                 return None
-            
+        else:
             # 重命名列
             df = df.rename(columns={
                 'trade_date': 'date',
@@ -135,22 +224,18 @@ class IndexDataFetcher:
                 'amount': 'amount',
                 'pct_chg': 'change_pct'
             })
-            
             # 确保日期格式正确
             df['date'] = pd.to_datetime(df['date'])
             df = df.sort_values('date').reset_index(drop=True)
-            
-            # 缓存数据
-            if use_cache:
-                self.cache_manager.set(cache_key, df.to_json())
-                logger.info(f"指数数据已缓存: {cache_key}")
-            
-            logger.info(f"成功获取{self.index_name}指数数据，共 {len(df)} 条记录")
-            return df
-            
-        except Exception as e:
-            logger.error(f"获取{self.index_name}指数数据失败: {str(e)}")
-            return None
+
+        # 缓存数据（两个通道统一结构，故可共用缓存键）
+        if use_cache:
+            self.cache_manager.set(cache_key, df.to_json())
+            logger.info(f"指数数据已缓存: {cache_key}（来源 {source}）")
+
+        logger.info(
+            f"成功获取{self.index_name}指数数据，共 {len(df)} 条记录（来源 {source}）")
+        return df
     
     def calculate_returns(self, df: pd.DataFrame, method: str = 'log') -> np.ndarray:
         """

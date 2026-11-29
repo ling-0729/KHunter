@@ -268,7 +268,7 @@ class FeishuNotifier:
         #     · ⚠️ 取不到（无数据/异常）⇒ 只打 `-` ✓ 并**如实标注**，绝不编数 ✗（也不阻断日报 ✓）。
         try:
             from trading.index_adx_filter import (
-                DEFAULT_CAP_USE_SIGNAL_DAY, any_board_release,
+                DEFAULT_CAP_USE_SIGNAL_DAY,
                 index_position_cap, resolve_cap_use_signal_day)
             from utils.backtest_mode import is_explicit
             _capcfg = {}
@@ -301,13 +301,9 @@ class FeishuNotifier:
             if _cap.get('error'):                 # ⚠️ 取数异常也**如实打** ✓（不静默 ✗）
                 _cl.append(f"⚠️ {_cap['error']}")
             if _cap_v <= 0.0:                     # ★ 0% ⇒ **一律不开新仓** ✓（**加仓不受限** ✓）
-                try:
-                    _rel = bool(any_board_release(_td8, _capcfg))
-                except Exception:
-                    _rel = False
+                # ★【2026-11-12 用户要求 ✓】**板块回退已删** ✗✓ ⇒ 0% 就是**整体不放行** ✓
                 _cl.append('**结论**: 不开新仓 ✗（**加仓不受限** ✓）；'
-                           + ('★ 板块回退：**仅对应板块**可买 ✓（⚠️ **双创同时放行 ⇒ 整体不放行** ✗✓）'
-                              if _rel else '**整体不放行** ✗（含双创 ✓）'))
+                           '**整体不放行** ✗（含双创 ✓）')
             else:
                 _cl.append('**结论**: 允许开新仓 ✓；**持仓 ≥ 上限 ⇒ 停止开新仓** ✓'
                            '（⚠️ 加仓不受本规则限制 ✓）')

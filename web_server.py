@@ -1056,10 +1056,13 @@ def run_selection():
                 func_logger.warning("没有可用的股票数据")
                 return jsonify({'success': True, 'data': {}, 'time': dt.now().strftime('%Y-%m-%d %H:%M:%S')})
 
-            # 第2步：SQL只加载活跃股票（选股日有K线的5172只）近200天数据
+            # 第2步：SQL只加载活跃股票（选股日有K线的5172只）近 320 个自然日数据
+            # ★ 320 天 ≈ 210 个交易日；必须 ≥ 策略的 min_data_len（恐慌反包=140）。
+            #   原 200 天只有 ~132 根：长回看策略会在 select_stocks 第一行被静默过滤，
+            #   表现为“Web 执行选股 0 只、回测却能选出”。
             step2_start = dt.now()
             from datetime import timedelta
-            start_date = (dt.strptime(end_date, '%Y-%m-%d') - timedelta(days=200)).strftime('%Y-%m-%d')
+            start_date = (dt.strptime(end_date, '%Y-%m-%d') - timedelta(days=320)).strftime('%Y-%m-%d')
             all_kline_df = db_manager.read_all_stocks_kline(start_date, end_date, codes=active_codes)
             step2_time = (dt.now() - step2_start).total_seconds()
 
@@ -2041,11 +2044,28 @@ def trigger_update():
             update_status['message'] = '正在更新数据...'
             emit_update_progress()
             
-            # 执行更新
-            quant_system.update_data(max_stocks=max_stocks)
-            
+            # ★★【2026-10-08 修复 ✓】**原先调用 `quant_system.update_data(...)`** ✗ ——
+            #   `quant_system` 在**本文件里从未定义** ✗（那是 `main.py` 的 CLI 对象 ✓，
+            #   而 `main.py` 只在 `if __name__ == '__main__'` 下才建实例 ✗）
+            #   ⇒ 该路由**一点就 `NameError`** ✗（前端 `web/static/js/app.js` **确实**
+            #   在打 `/api/update` ✓ ⇒ 用户可见的失败 ✗✓）。
+            # ⇒ 改为**唯一实现** ✓：走 `data_collection_service`（与
+            #   `/api/data/update/start` **同一个入口** ✓ ⇒ 不再有两套数据更新口径 ✗）。
+            #   ⚠️ 本路由**不支持** `max_stocks` ✗（现代入口没有这个概念 ✓）——
+            #     传了就**明确告警** ✓，不静默吞 ✗。
+            if max_stocks:
+                logger.warning('【数据更新】旧路由 /api/update 不支持 max_stocks ✗'
+                               '（已忽略 ✓；如需限流请用 /api/data/update/start ✓）')
+            _r = data_collection_service.start_update(None, force=True)
+
+            if not (_r or {}).get('success'):
+                raise RuntimeError((_r or {}).get('message') or '启动数据更新失败 ✗')
+
             update_status['success'] += 1
-            update_status['message'] = '数据更新完成'
+            # ⚠️ **不写"已完成"** ✗✓：`start_update` 是**异步启动** ✓
+            #   ⇒ 写"完成"是**假报** ✗（进度由数据更新页 / `/api/data/update/progress` 给出 ✓）。
+            update_status['message'] = ('已启动数据更新 ✓（进度见"数据更新"页 ✓；'
+                                        '旧路由 /api/update ✓）')
             update_status['end_time'] = dt.now().strftime('%Y-%m-%d %H:%M:%S')
             emit_update_progress()
         except Exception as e:
@@ -3251,6 +3271,44 @@ def get_latest_market_temperature():
             'success': False,
             'message': str(e)
         })
+
+
+@app.route('/api/sector-crowding/latest', methods=['GET'])
+def get_sector_crowding_latest():
+    """板块「拥挤度」最新值（**首页卡片用** · 2026-10-10 用户要求）
+
+    用户原话 ✓："请帮我每天计算**科创板和创业板**相对**全a**指数的拥挤度，
+      在数据库持久化，并在首页展示" ✓
+      ＋ 二次口径 ✓（架构 ✓）："**不应该新建表，应该在 market_index_adx 上增加字段即可**" ✓
+
+    数据来源：`market_index_adx` 表**就地新增的 4 列**（`ret20` / `crowding` /
+      `crowding_pct` / `crowding_pct_n` ✓；每日数据更新【第13步】写入 ✓）
+      → **无需实时计算** ✓（与「市场 ADX」卡同一张表、同一份数据 ✓ ⇒ 永不漂移 ✗✓）。
+
+    口径 ✓：拥挤度 = 板块指数20日涨幅 − 全A（`000985.CSI`）20日涨幅，单位**百分点 pp** ✓；
+      分位 = 该值在【**T 之前** 500 个交易日】里的**平均秩**分位（0~100 ✓，**无前视** ✓）。
+
+    返回：
+        data.items = [{sector_code, sector_name, trade_date, crowding, crowding_pct,
+                       crowding_pct_n, level, ret20, index_code}, …]
+        data.base_index_code / data.trade_date（取 items 里最新那天 ✓）
+        ⚠️ 某项缺失（未回填/非交易日 ✓）⇒ 该项**不出现** ✗✓（前端显示"—"✓，不编数 ✓）。
+    """
+    try:
+        from utils.sector_crowding import base_index_code, get_latest
+        items = get_latest() or []
+        return jsonify({
+            'success': True,
+            'data': {
+                'items': clean_data_for_json(items),
+                'base_index_code': base_index_code(),
+                'trade_date': (items[0].get('trade_date') if items else None),
+            }
+        })
+    except Exception as e:
+        logger.error(f"获取板块拥挤度失败: {str(e)}")
+        return jsonify({'success': False, 'message': str(e),
+                        'data': {'items': []}})
 
 
 @app.route('/api/market-index-adx/trend', methods=['GET'])
@@ -5091,4 +5149,4 @@ def feishu_callback():
 
 
 if __name__ == '__main__':
-    run_web_server(debug=False, port=5001)
+    run_web_server(debug=False, port=5000)

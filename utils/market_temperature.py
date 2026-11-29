@@ -196,16 +196,23 @@ class MarketTemperature:
     def is_trading_day(self, trade_date: str) -> bool:
         """
         判断指定日期是否为交易日
-        
-        Args:
-            trade_date: 交易日期（YYYYMMDD格式）
-        
-        Returns:
-            是否为交易日
+
+        数据源优先级（★ 2026-11-18 修复）：
+          ① utils.trade_date_utils.is_trading_day —— 本地缓存 → 权威日历 → Tushare，
+             且「接口返空」绝不会被当成“非交易日”（旧实现在 Tushare 502 时把 20261118
+             误判为非交易日，导致整个市场温度环节被跳过）；
+          ② 兜底：直接问 Tushare 单日接口（原逻辑）。
         """
+        # ① 统一日历工具（本地缓存优先，离线可用）
+        try:
+            from utils.trade_date_utils import is_trading_day as _is_trading_day
+            return bool(_is_trading_day(str(trade_date)))
+        except Exception as e:
+            logger.warning(f"统一交易日历判断失败（回退 Tushare 单日）: {e}")
+
+        # ② 兜底：Tushare 单日
         try:
             if self.tushare_pro:
-                # 使用tushare的交易日历接口
                 df = self.tushare_pro.trade_cal(
                     start_date=trade_date,
                     end_date=trade_date,
@@ -218,199 +225,313 @@ class MarketTemperature:
             logger.warning(f"检查交易日失败: {e}")
             return False
     
-    def get_up_down_ratio_data(self, trade_date: str) -> Dict:
-        """
-        获取涨跌家数数据
-        
-        Args:
-            trade_date: 交易日期（YYYYMMDD格式）
-        
+    # ------------------------------------------------------------------
+    # 降级通道：本地全市场 K 线 / 东财成交额（2026-11-18 新增）
+    #   背景：四个维度原先全部走 Tushare pro.daily / index_daily，
+    #         Tushare 网关故障（502）时 pro 接口返回空表 ⇒ 整个市场温度环节被跳过。
+    #   口径：涨跌幅、跌停阈值、涨停阈值与 Tushare 通道**完全一致**，
+    #         仅数据来源换成日更落库的 stock_kline（覆盖全市场约 5200 只）。
+    # ------------------------------------------------------------------
+    def _local_kline_pct(self, trade_date: str,
+                         base_date: Optional[str] = None) -> Dict[str, float]:
+        """用本地 stock_kline 自算全市场个股涨跌幅（%）
+
+        口径与 Tushare daily.pct_chg 一致：当日收盘 / 前收 - 1。
+
         Returns:
-            涨跌数据字典，包含上涨家数、下跌家数、涨跌比
-        
-        Raises:
-            DataNotAvailableError: 当数据不可用时
+            {code: pct_chg}；本地无数据时返回 {}
         """
+        d = str(trade_date).replace('-', '')
+        iso_today = f'{d[:4]}-{d[4:6]}-{d[6:]}'
+        base = base_date or self._get_prev_trade_date(d)
+        if not base:
+            logger.warning(f'本地K线降级失败：无法确定 {d} 的前一交易日')
+            return {}
+        b = str(base).replace('-', '')
+        iso_base = f'{b[:4]}-{b[4:6]}-{b[6:]}'
         try:
-            if not self.tushare_pro:
-                raise DataNotAvailableError("Tushare Pro未初始化，无法获取涨跌家数数据")
-            
-            # 使用daily接口获取当日所有股票行情
-            df = self.tushare_pro.daily(trade_date=trade_date)
-            
-            if df is None or df.empty:
-                raise DataNotAvailableError(f"涨跌家数数据为空，日期: {trade_date}")
-            
-            # 计算涨跌家数（基于涨跌幅 pct_chg）
+            from utils.global_db import get_global_db
+            rows = get_global_db().connect().execute(
+                "SELECT code, date, close FROM stock_kline WHERE date IN (?, ?)",
+                (iso_base, iso_today)).fetchall()
+        except Exception as e:
+            logger.warning(f'本地K线读取失败: {e}')
+            return {}
+
+        today, prev = {}, {}
+        for code, date, close in rows:
+            if close is None:
+                continue
+            (today if str(date) == iso_today else prev)[str(code)] = float(close)
+        return {c: (today[c] / prev[c] - 1) * 100
+                for c in today if prev.get(c)}
+
+    def _fetch_amount_em(self, trade_date: str) -> Dict[str, float]:
+        """沪深两市每日成交额（亿元），东财指数日线（带重试）
+
+        Tushare index_daily 不可用时的成交额通道；口径同为"两市成交额合计"。
+        """
+        import time
+        import requests
+
+        start = self._date_minus_days(trade_date, 20)
+        period = f'&beg={start}&end={trade_date}'
+        total = {}
+        for secid in ('1.000001', '0.399001'):
+            url = ('https://push2his.eastmoney.com/api/qt/stock/kline/get'
+                   f'?secid={secid}&fields1=f1,f2,f3'
+                   f'&fields2=f51,f52,f53,f54,f55,f56,f57&klt=101&fqt=0{period}')
+            for attempt in range(3):
+                try:
+                    payload = requests.get(
+                        url, timeout=20,
+                        headers={'User-Agent': 'Mozilla/5.0'}).json()
+                    for line in (payload.get('data') or {}).get('klines') or []:
+                        parts = line.split(',')
+                        if len(parts) < 7:
+                            continue
+                        day = parts[0].replace('-', '')
+                        total[day] = total.get(day, 0.0) + float(parts[6]) / 1e8
+                    break
+                except Exception as e:
+                    if attempt == 2:
+                        logger.warning(f'东财指数成交额获取失败 {secid}: {e}')
+                    else:
+                        time.sleep(1)
+        return total
+
+    def _local_volume_ratio(self, trade_date: str) -> Dict[str, float]:
+        """最后兜底：本地 K 线成交量口径的"当日 / 近5日均量"（单位：亿手）"""
+        d = str(trade_date).replace('-', '')
+        days = self._get_trade_dates(d, 5)
+        isos = [f'{x[:4]}-{x[4:6]}-{x[6:]}' for x in days]
+        iso = f'{d[:4]}-{d[4:6]}-{d[6:]}'
+        if iso not in isos:
+            return {}
+        try:
+            from utils.global_db import get_global_db
+            sql = ("SELECT date, SUM(volume) FROM stock_kline WHERE date IN ("
+                   + ','.join('?' * len(isos)) + ") GROUP BY date")
+            rows = get_global_db().connect().execute(sql, tuple(isos)).fetchall()
+        except Exception as e:
+            logger.warning(f'本地成交量读取失败: {e}')
+            return {}
+        daily = {str(k): float(v or 0) for k, v in rows}
+        today = daily.get(iso, 0)
+        ma = sum(daily.values()) / len(daily) if daily else 0
+        if not today or not ma:
+            return {}
+        return {'total': today / 1e8, 'ratio': today / ma}
+
+    def _fetch_amount_tencent_realtime(self, trade_date: str) -> float:
+        """腾讯快照：沪深两市当日成交额合计（亿元）
+
+        ⚠️ 快照只有**当日**数据 ⇒ 补算历史日期时会核对返回日期，不符则返回 0
+        （由调用方回落成交量口径，避免把今天的成交额写到历史日上）。
+        """
+        import requests
+
+        try:
+            resp = requests.get('https://qt.gtimg.cn/q=sh000001,sz399001', timeout=15)
+            resp.encoding = 'gbk'
+            total, snap_date = 0.0, ''
+            for line in resp.text.strip().split(';'):
+                if '=' not in line:
+                    continue
+                parts = line.split('=', 1)[1].strip().strip('"').split('~')
+                if len(parts) > 37 and parts[37]:
+                    total += float(parts[37]) / 1e4          # 万元 → 亿元
+                if len(parts) > 30 and len(parts[30]) >= 8:
+                    snap_date = parts[30][:8]                # 20261118161500
+            if snap_date and snap_date != str(trade_date).replace('-', ''):
+                logger.warning(f'腾讯快照日期 {snap_date} 与请求日 {trade_date} 不符，不采用')
+                return 0.0
+            return round(total, 2)
+        except Exception as e:
+            logger.warning(f'腾讯快照成交额获取失败: {e}')
+            return 0.0
+
+    def get_up_down_ratio_data(self, trade_date: str) -> Dict:
+        """获取涨跌家数数据（Tushare 优先，失败/空 ⇒ 本地 K 线降级）
+
+        Raises:
+            DataNotAvailableError: 当两个通道都无数据时
+        """
+        # ① Tushare 主通道
+        df = None
+        if self.tushare_pro:
+            try:
+                df = self.tushare_pro.daily(trade_date=trade_date)
+            except Exception as e:
+                logger.warning(f"Tushare 获取涨跌家数失败（降级本地K线）: {e}")
+
+        if df is not None and not df.empty:
             up_count = len(df[df['pct_chg'] > 0])
             down_count = len(df[df['pct_chg'] < 0])
-            
             logger.info(f"涨跌家数数据: 涨={up_count}, 跌={down_count}, 日期={trade_date}")
-            
             return {
                 'up_count': up_count,
                 'down_count': down_count
             }
-        except DataNotAvailableError:
-            raise
-        except Exception as e:
-            logger.error(f"获取涨跌家数数据异常: {e}")
-            raise DataNotAvailableError(f"获取涨跌家数数据失败: {str(e)}")
-    
+
+        # ② 降级：本地全市场 K 线
+        pct = self._local_kline_pct(trade_date)
+        if not pct:
+            raise DataNotAvailableError(f"涨跌家数数据为空，日期: {trade_date}")
+        up_count = sum(1 for v in pct.values() if v > 0)
+        down_count = sum(1 for v in pct.values() if v < 0)
+        logger.warning(f"涨跌家数（本地K线降级，{len(pct)}只）: "
+                       f"涨={up_count}, 跌={down_count}, 日期={trade_date}")
+        return {
+            'up_count': up_count,
+            'down_count': down_count
+        }
+
     def get_limit_down_data(self, trade_date: str) -> Dict:
-        """
-        获取跌停家数数据
-        
-        Args:
-            trade_date: 交易日期（YYYYMMDD格式）
-        
-        Returns:
-            跌停数据字典，包含跌停家数
-        
+        """获取跌停家数（Tushare 优先，失败/空 ⇒ 本地 K 线降级）
+
+        口径不变：涨跌幅 <= -9.9% 视为跌停。
+
         Raises:
-            DataNotAvailableError: 当数据不可用时
+            DataNotAvailableError: 当两个通道都无数据时
         """
-        try:
-            if not self.tushare_pro:
-                raise DataNotAvailableError("Tushare Pro未初始化，无法获取跌停家数数据")
-            
-            # 使用daily接口获取当日所有股票行情
-            df = self.tushare_pro.daily(trade_date=trade_date)
-            
-            if df is None or df.empty:
-                raise DataNotAvailableError(f"涨跌停数据为空，日期: {trade_date}")
-            
-            # 计算跌停家数：涨跌幅 <= -9.9%（考虑新股/复牌股涨跌停略有差异）
+        # ① Tushare 主通道
+        df = None
+        if self.tushare_pro:
+            try:
+                df = self.tushare_pro.daily(trade_date=trade_date)
+            except Exception as e:
+                logger.warning(f"Tushare 获取跌停家数失败（降级本地K线）: {e}")
+
+        if df is not None and not df.empty:
             limit_down_count = len(df[df['pct_chg'] <= -9.9])
-            
             logger.info(f"跌停家数数据: {limit_down_count}, 日期={trade_date}")
-            
-            return {
-                'limit_down_count': limit_down_count
-            }
-        except DataNotAvailableError:
-            raise
-        except Exception as e:
-            logger.error(f"获取跌停家数数据异常: {e}")
-            raise DataNotAvailableError(f"获取跌停家数数据失败: {str(e)}")
-    
+            return {'limit_down_count': limit_down_count}
+
+        # ② 降级：本地全市场 K 线
+        pct = self._local_kline_pct(trade_date)
+        if not pct:
+            raise DataNotAvailableError(f"涨跌停数据为空，日期: {trade_date}")
+        limit_down_count = sum(1 for v in pct.values() if v <= -9.9)
+        logger.warning(f"跌停家数（本地K线降级，{len(pct)}只）: "
+                       f"{limit_down_count}, 日期={trade_date}")
+        return {'limit_down_count': limit_down_count}
+
     def get_limit_up_performance_data(self, trade_date: str) -> Dict:
-        """
-        获取昨日涨停股今日表现数据
-        
-        Args:
-            trade_date: 交易日期（YYYYMMDD格式）
-        
-        Returns:
-            涨停表现数据字典，包含昨日涨停股今日平均涨幅
-        
+        """获取昨日涨停股今日表现（Tushare 优先，失败/空 ⇒ 本地 K 线降级）
+
+        口径不变：昨日涨幅 >= 9.9% 视为涨停，取前 50 只，算今日平均涨幅。
+
         Raises:
-            DataNotAvailableError: 当数据不可用时
+            DataNotAvailableError: 当两个通道都无数据时
         """
-        try:
-            if not self.tushare_pro:
-                raise DataNotAvailableError("Tushare Pro未初始化，无法获取涨停表现数据")
-            
-            # 获取前一交易日
-            prev_trade_date = self._get_prev_trade_date(trade_date)
-            if not prev_trade_date:
-                raise DataNotAvailableError(f"无法获取前一交易日，日期: {trade_date}")
-            
-            # 使用daily数据获取前一交易日涨停股（涨跌幅 >= 9.9%）
-            prev_daily_df = self.tushare_pro.daily(trade_date=prev_trade_date)
-            
-            if prev_daily_df is None or prev_daily_df.empty:
-                logger.warning(f"前一交易日无行情数据，日期: {prev_trade_date}")
-                return {
-                    'avg_change': 0,
-                    'stock_count': 0
-                }
-            
-            # 筛选涨停股
-            limit_up_df = prev_daily_df[prev_daily_df['pct_chg'] >= 9.9]
-            limit_up_codes = limit_up_df['ts_code'].tolist()[:50]  # 限制数量，防止超时
-            
-            if not limit_up_codes:
-                logger.warning(f"前一交易日无涨停股，日期: {prev_trade_date}")
-                return {
-                    'avg_change': 0,
-                    'stock_count': 0
-                }
-            
-            # 获取这些股票今日表现
-            today_daily_df = self.tushare_pro.daily(trade_date=trade_date)
-            
-            if today_daily_df is None or today_daily_df.empty:
-                raise DataNotAvailableError(f"今日行情数据为空，日期: {trade_date}")
-            
-            # 获取涨停股今日涨跌幅
-            today_limit_up = today_daily_df[today_daily_df['ts_code'].isin(limit_up_codes)]
-            
-            if today_limit_up.empty:
-                avg_change = 0
-                stock_count = 0
-            else:
-                avg_change = today_limit_up['pct_chg'].mean()
-                stock_count = len(today_limit_up)
-            
-            logger.info(f"涨停表现数据: 昨日涨停={stock_count}只, 今日均涨幅={avg_change:.2f}%, 日期={trade_date}")
-            
-            return {
-                'avg_change': round(avg_change, 2),
-                'stock_count': stock_count
-            }
-        except DataNotAvailableError:
-            raise
-        except Exception as e:
-            logger.error(f"获取涨停表现数据异常: {e}")
-            raise DataNotAvailableError(f"获取涨停表现数据失败: {str(e)}")
-    
+        # ① Tushare 主通道
+        prev_trade_date = self._get_prev_trade_date(trade_date)
+        if self.tushare_pro and prev_trade_date:
+            try:
+                prev_daily_df = self.tushare_pro.daily(trade_date=prev_trade_date)
+                today_daily_df = self.tushare_pro.daily(trade_date=trade_date)
+                if prev_daily_df is not None and not prev_daily_df.empty \
+                        and today_daily_df is not None and not today_daily_df.empty:
+                    limit_up_codes = prev_daily_df[
+                        prev_daily_df['pct_chg'] >= 9.9]['ts_code'].tolist()[:50]
+                    today_limit_up = today_daily_df[
+                        today_daily_df['ts_code'].isin(limit_up_codes)]
+                    avg_change = today_limit_up['pct_chg'].mean() if not today_limit_up.empty else 0
+                    stock_count = len(today_limit_up)
+                    logger.info(f"涨停表现数据: 昨日涨停={stock_count}只, "
+                                f"今日均涨幅={avg_change:.2f}%, 日期={trade_date}")
+                    return {
+                        'avg_change': round(avg_change, 2),
+                        'stock_count': stock_count
+                    }
+                logger.warning("Tushare 昨日涨停表现数据为空（降级本地K线）")
+            except Exception as e:
+                logger.warning(f"Tushare 获取涨停表现失败（降级本地K线）: {e}")
+
+        # ② 降级：本地全市场 K 线
+        if not prev_trade_date:
+            raise DataNotAvailableError(f"无法获取前一交易日，日期: {trade_date}")
+        prev_pct = self._local_kline_pct(prev_trade_date)
+        today_pct = self._local_kline_pct(trade_date)
+        if not prev_pct or not today_pct:
+            raise DataNotAvailableError(f"今日行情数据为空，日期: {trade_date}")
+
+        limit_up_codes = [c for c, v in prev_pct.items() if v >= 9.9][:50]
+        changes = [today_pct[c] for c in limit_up_codes if c in today_pct]
+        avg_change = sum(changes) / len(changes) if changes else 0
+        logger.warning(f"涨停表现（本地K线降级）: 昨日涨停={len(changes)}只, "
+                       f"今日均涨幅={avg_change:.2f}%, 日期={trade_date}")
+        return {
+            'avg_change': round(avg_change, 2),
+            'stock_count': len(changes)
+        }
+
     def get_volume_data(self, trade_date: str) -> Dict:
-        """
-        获取成交额数据
-        
-        Args:
-            trade_date: 交易日期（YYYYMMDD格式）
-        
-        Returns:
-            成交额数据字典，包含总成交额和相对位置
-        
+        """获取两市成交额与近5日量能比
+
+        通道优先级（2026-11-18）：
+          ① Tushare index_daily（原口径，千元 → 亿元）
+          ② 东财指数日线 f57 成交额（同口径，带重试）
+          ③ 本地 stock_kline 成交量（最后兜底，单位亿手，此时量能比为"量"口径）
+
         Raises:
-            DataNotAvailableError: 当数据不可用时
+            DataNotAvailableError: 三个通道都无数据时
         """
-        try:
-            if not self.tushare_pro:
-                raise DataNotAvailableError("Tushare Pro未初始化，无法获取成交额数据")
-            
-            # 获取上证和深证的成交额（需要逐个获取再合并）
-            total_volume = 0
-            for index_code in ['000001.SH', '399001.SZ']:
-                df = self.tushare_pro.index_daily(ts_code=index_code, trade_date=trade_date)
-                if df is not None and not df.empty:
-                    # 成交额单位为千元，转换为亿元
-                    total_volume += df['amount'].iloc[0] / 100000
-            
-            if total_volume == 0:
-                raise DataNotAvailableError(f"成交额数据为空，日期: {trade_date}")
-            
-            # 计算5日平均
+        # ① Tushare 主通道
+        total_volume = 0
+        if self.tushare_pro:
+            try:
+                for index_code in ['000001.SH', '399001.SZ']:
+                    df = self.tushare_pro.index_daily(
+                        ts_code=index_code, trade_date=trade_date)
+                    if df is not None and not df.empty:
+                        # 成交额单位为千元，转换为亿元
+                        total_volume += df['amount'].iloc[0] / 100000
+            except Exception as e:
+                logger.warning(f"Tushare 获取成交额失败（降级）: {e}")
+
+        if total_volume > 0:
             ma5_volume = self._get_ma5_volume(trade_date)
-            
             if ma5_volume == 0:
                 raise DataNotAvailableError(f"5日平均成交额计算失败，日期: {trade_date}")
-            
-            logger.info(f"成交额数据: 总成交={total_volume:.2f}亿, 量能比={total_volume/ma5_volume:.2f}, 日期={trade_date}")
-            
+            logger.info(f"成交额数据: 总成交={total_volume:.2f}亿, "
+                        f"量能比={total_volume / ma5_volume:.2f}, 日期={trade_date}")
             return {
                 'total_volume': round(total_volume, 2),
                 'volume_ma5_ratio': round(total_volume / ma5_volume, 2)
             }
-        except DataNotAvailableError:
-            raise
-        except Exception as e:
-            logger.error(f"获取成交额数据异常: {e}")
-            raise DataNotAvailableError(f"获取成交额数据失败: {str(e)}")
-    
+
+        # ② 降级：东财指数日线成交额
+        d = str(trade_date).replace('-', '')
+        daily = self._fetch_amount_em(d)
+        if daily.get(d):
+            today_amt = daily[d]
+            usable = [k for k in sorted(daily) if k <= d][-5:]
+            ma5 = sum(daily[k] for k in usable) / len(usable)
+            if ma5 > 0:
+                logger.warning(f"成交额（东财降级）: 总成交={today_amt:.2f}亿, "
+                               f"量能比={today_amt / ma5:.2f}, 日期={trade_date}")
+                return {
+                    'total_volume': round(today_amt, 2),
+                    'volume_ma5_ratio': round(today_amt / ma5, 2)
+                }
+
+        # ③ 兜底：本地 K 线成交量口径
+        local = self._local_volume_ratio(d)
+        if local:
+            # 成交额字段尽量给真实成交额（腾讯快照，仅当日可用）；量比仍用本地成交量
+            amt = self._fetch_amount_tencent_realtime(d)
+            logger.warning(f"成交额（本地成交量兜底，量比口径=成交量）: "
+                           f"成交额={'%.2f亿' % amt if amt else '不可用'}, "
+                           f"量能比={local['ratio']:.2f}, 日期={trade_date}")
+            return {
+                'total_volume': amt if amt else round(local['total'], 2),
+                'volume_ma5_ratio': round(local['ratio'], 2)
+            }
+
+        raise DataNotAvailableError(f"成交额数据为空，日期: {trade_date}")
+
     def _get_ma5_volume(self, trade_date: str) -> float:
         """
         计算5日平均成交额
@@ -645,6 +766,21 @@ class MarketTemperature:
         Raises:
             DataNotAvailableError: 当无法获取交易日历时
         """
+        # ① 本地交易日历优先（★ 2026-11-18：Tushare 不可用时不能断，本地表覆盖到 2026-12-31）
+        try:
+            from utils.local_calendar import load_local_trade_dates
+            from utils.global_db import get_global_db
+            conn = get_global_db().connect()
+            local_dates = [str(d).replace('-', '')
+                           for d in load_local_trade_dates(conn)]
+            usable = [d for d in local_dates if d <= str(trade_date).replace('-', '')]
+            if len(usable) >= count:
+                return usable[-count:]
+            logger.warning(
+                f"本地交易日历不足（请求 {count} 个，本地 {len(usable)} 个），回退 Tushare")
+        except Exception as e:
+            logger.warning(f"本地交易日历不可用，回退 Tushare: {e}")
+
         try:
             if self.tushare_pro:
                 df = self.tushare_pro.trade_cal(

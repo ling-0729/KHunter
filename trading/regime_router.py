@@ -1,19 +1,37 @@
 # -*- coding: utf-8 -*-
 """ADX 自适应路由模块（独立功能，默认关闭）
 
-根据全A指数 ADX 强度档（震荡 / 萌芽 / 明确）决定当日的：
-  选股策略 / 择时策略 / 仓位系数 / 买入执行方式
+★★【2026-10-09 用户需求 ✓ REQ-2026-009】**分档判据已换成"大盘 ADX 三档"** ✗→✓ ★★
 
-分类口径（2026-09-11 简化）：仅按强度 3 档，不再区分多空方向
-  震荡 < 20 / 萌芽 20~25 / 明确 >= 25
+  用户口径 ✓（四句 ✓）：
+    ① "重新规划自适应回测的分段，和**大盘 adx 的规则1、规则2、兜底对应**" ✓；
+    ② "**各挡位仓位，策略依然可以设置**" ✓；
+    ③ "**只是分档的规则变化了**" ✓；
+    ④ "**沿用**（键名）。策略和仓位**我在前端设置**即可" ✓。
 
-设计文档：doc/ADX自适应策略设计说明书.md（第 10 章）
+  ⇒ 本模块**只换"怎么判档"** ✗✓（其余一律不动 ✗）：
+    · 判据 = `trading/index_adx_filter.py::index_position_cap()['rule_id']` ✓
+      —— **单一真源** ✓、**零新增阈值** ✓（本模块**不再**自己算 ADX 阈值 ✗）；
+    · 映射（**键名沿用** ✓，见 `_REGIME_BY_RULE_ID` ✓）：
+        `high`（规则1 ✓ `ADX>25 ∧ 连续≥2天 ∧ 门槛日递增 ∧ **方向=上升或多头**` ✓）⇔ **明确** ✓
+        `low` （规则2 ✓ `ADX<18 ∧ dir上升 ∧ 收盘>MA20` ✓）   ⇔ **萌芽** ✓
+        `other`（兜底 ✓ 其余全部，**含缺数据** ✓）              ⇔ **震荡** ✓
+    · 旧 `band`（±1 迟滞 ✗）/`dir`/`regime_of` **不再参与判档** ✗✓ —— 新判据**自带确认** ✓
+      （规则1 自带"连续 ≥2 天 + 门槛日递增" ✓、规则2 自带"收盘 > MA20" ✓，见设计说明书 §3.4 ✓）；
+    · ⇒ 顺带**无状态** ✓（不再需要"预热"与 `regime_state.json` ✓，§0.2 ✓）；
+    · ⚠️ **逐票闸门**（`index_position_cap_gate` ✓）与**实盘**一律**不动** ✗（本次只改回测分档 ✓）。
+
+决定当日的：选股策略 / 择时策略 / 仓位系数 / 买入执行方式
+  ★ 四者**一律取自配置** ✓（`regime_router.yaml` ✓；用户在前端设置 ✓ —— 本模块不代你决定 ✗）
+
+设计文档：`spec/REQ-2026-009-自适应回测分段与大盘ADX三档对应-设计说明书.md` ✓
 
 核心特性：
   1. 独立、无副作用、可单测；异常一律回退 disabled，不阻断主流程
-  2. 连续 confirm_days（默认 5）个交易日同档才切换，抑制抖动
-  3. 人工覆盖优先于自动路由
-  4. 防前视：只使用 trade_date 及之前的 ADX
+  2. ★ 判档**无状态**、**单一口径**（与大盘闸门**同源** ✓ ⇒ 不可能判成不同档 ✓）
+  3. `confirm_days > 1` 时按"**前溯同档**"确认（**无状态实现** ✓；默认 1 = 不附加确认 ✓）
+  4. 人工覆盖优先于自动路由
+  5. 防前视：判据硬钉 **T-1**（经 `backtest_gate_config` ✓），只用到 `trade_date` 及之前 ✓
 
 使用示例：
     router = RegimeRouter()
@@ -28,12 +46,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional
 
-# 【2026-09-26 §5.8】状态机**复用**个股侧原语 ✓（**单一事实源** ✓）
-#   ⇒ 大盘与个股共用同一套 `band`(迟滞 ✓)/`dir`(两日同向 ✓) 递推 ✓，杜绝"两处各写一份"✗
-#   ★【2026-09-28 用户口径 ✓】判定式也**统一** ✓：`regime_of` ✓（= `band + dir` ✓）
-from utils.stock_adx_state import (HIGH_ADX_GUARD, AdxState, is_mid_reversal,
-                                   regime_of)
-from utils.stock_adx_state import step as _adx_step
+# 【2026-10-09 REQ-2026-009 ✓】旧状态机（`band` 迟滞 ✓/`dir` ✓/`regime_of` ✓/`HIGH_ADX_GUARD` ✓）
+#   **不再参与判档** ✗✓ —— 判档改为复用大盘 ADX 三档（见模块头 ✓）。
+#   ⇒ 本文件**不再 import** `utils.stock_adx_state` ✓
+#     （⚠️ 该模块本身**不动** ✗ —— 个股闸门仍在用它，那是它的既有职责 ✓）。
 
 logger = logging.getLogger(__name__)
 
@@ -123,33 +139,48 @@ DEFAULT_CONFIG: Dict = {
 }
 
 
+# ★★【2026-10-09 REQ-2026-009 ✓】**档位键"沿用"** ✓（用户口径 ④："沿用" ✓）★★
+#   判据（`rule_id` ✓）⇒ 档位键（沿用旧名 ✓ ⇒ **yaml / 界面 / 接口零改动** ✗✓）
+_REGIME_BY_RULE_ID: Dict[str, str] = {'high': '明确', 'low': '萌芽', 'other': '震荡'}
+# ★ 判据名 ✓：**只用于展示/日志/统计** ✓（如 `明确（规则1）` ✓）—— 供你在前端对账 ✓
+_TAG_BY_RULE_ID: Dict[str, str] = {'high': '规则1', 'low': '规则2', 'other': '兜底'}
+
+
 @dataclass
 class RouteDecision:
     """路由决策结果"""
-    regime: str = ''                 # 生效档位（'震荡' | '萌芽' | '明确'）
+    regime: str = ''                 # 生效档位（**沿用旧名** ✓：'震荡' | '萌芽' | '明确'）
     selector_strategy: str = ''      # 选股策略（中文名，可直接传给选股流程）
     no_selection: bool = False       # 选股「空值」=空仓：选股/评分照常执行，结果置 0 只
     timing_strategy: str = ''        # 择时策略（工厂 key，如 'macd_bollinger'）
-    position_ratio: float = 1.0      # 仓位系数 0.0 ~ 1.0
+    position_ratio: float = 1.0      # 仓位系数 0.0 ~ 1.0（★ 取**配置值** ✓，**不受规则 cap 影响** ✗）
     buy_execution: str = ''          # 买入执行方式：'open' | 'ma_limit'
     source: str = 'disabled'         # 'auto' | 'manual' | 'stale' | 'pending' | 'disabled'
-    raw_regime: str = ''             # 纯阈值即时档（仅供排查 ✓）
-    confirm_count: int = 0           # 当前连续确认天数
-    # ★【2026-09-28 用户口径 ✓】原 `downgraded_by`（降温强制 ✓）/ `restored_by`（解除 ✓）
-    #   **已删除** ✗✓ —— 降温机制整体移除 ✓（见 `utils.stock_adx_state.py` 顶部说明 ✓）
+    raw_regime: str = ''             # ⚠️ 旧字段（"纯阈值即时档" ✗）⇒ 现已**恒为空** ✓
+    #   （**保留字段仅为兼容既有消费方** ✗ ⇒ 新代码请看 `tag` / `rule_id` ✓）
+    confirm_count: int = 0           # 当前连续确认天数（`confirm_days > 1` 时有意义 ✓）
+    # ★★【2026-10-09 REQ-2026-009 ✓】**判据自证字段** ✓（全部来自 `index_position_cap` ✓）★★
+    tag: str = ''                    # 判据名（'规则1' | '规则2' | '兜底' ✓）
+    rule_id: str = ''                # 'high' | 'low' | 'other'（**唯一判档凭据** ✓）
+    rule: str = ''                   # 判定归因（中文 ✓，如"只连续 1 天"✗）
+    adx: Optional[float] = None      # 判据用的 ADX（T-1 ✓）
+    dir: str = ''                    # 判据用的方向（T-1 ✓）
+    high_streak: Optional[int] = None      # 规则1：连续 `>25` 天数 ✓
+    high_step_up: Optional[bool] = None    # 规则1：门槛日是否高于前一交易日 ✓
+    error: str = ''                  # 非空 ⇒ 大盘数据不可用 ⇒ 落**兜底** ✓
 
     def is_active(self) -> bool:
         return self.source in ('auto', 'manual', 'stale')
 
 
 class RegimeRouter:
-    """ADX 自适应路由器"""
+    """ADX 自适应路由器
 
-    # 强度分档：(下界, 上界, 标签)
-    STRENGTH_BANDS = [(0.0, 20.0, '震荡'), (20.0, 25.0, '萌芽'), (25.0, 1e9, '明确')]
-    # 档位切换缓冲带（2026-09-11，减少切换）：
-    #   升档需 ADX >= 目标下界 + BAND_BUFFER；降档需 ADX < 当前下界 − BAND_BUFFER
-    BAND_BUFFER = 1.0
+    ★★【2026-10-09 REQ-2026-009 ✓】**判档 = 复用大盘 ADX 三档** ✗→✓ ★★
+      `judge()` ⇒ `index_position_cap()['rule_id']` ✓（**单一真源** ✓、**无状态** ✓）。
+      ⚠️ 旧 `STRENGTH_BANDS`（`20/25` ✗）与 `BAND_BUFFER`（±1 迟滞 ✗）**已整体移除** ✗✓，
+        `classify()` 同去 ✗（用户口径 ③："**只是分档的规则变化了**" ✓）。
+    """
 
     def __init__(self, config: Optional[Dict] = None, in_memory: bool = False):
         """
@@ -173,23 +204,18 @@ class RegimeRouter:
         self.manual: Dict = cfg.get('manual_override') or {}
         # 【2026-09-26 删除 ✗】原 `self.direction_filter`（-DI>+DI 不开新仓）已整体移除 ✓
         self.state_path = Path(cfg.get('state_file') or _STATE_PATH)
-        # ★【2026-09-28 用户口径 ✓】降温机制**已整体移除** ✗✓
-        #   （原 `enable_adx_falloff` ✓ + `cooled` ✓ + 峰值 40 的记忆 ✓ + 解除条件 ✗）
-        #   现在只有状态机 ✓：`band`（**迟滞** ✓）+ `dir`（**两日同向** ✓）+ 高位守门 ✓
-        self._adx_state = AdxState()
-        # ★【2026-09-28 用户口径 ✓】方向口径 ✓ —— **默认"连续两日同向"** ✗→✓
-        #   （与个股闸门**同一实现** ✓：`utils.stock_adx_state.resolve_dir_mode` ✓）；
-        #   如需 A/B 旧口径 ✓：本文件写 `dir_mode: epsilon` ✓。
-        from utils.stock_adx_state import resolve_dir_mode as _resolve_dir_mode
-        self._dir_mode = _resolve_dir_mode(cfg.get('dir_mode'))
-        # ★【2026-09-28 用户口径 ✓】**首次启用预热**开关 ✓（默认关 ✗，见 `DEFAULT_CONFIG` ✓）
+        # ★★【2026-10-09 REQ-2026-009 ✓】**判档已无状态** ✗→✓ ★★
+        #   ⇒ 以下**全部不再需要** ✗✓：`_adx_state`(AdxState ✗) / `_dir_mode` ✓ /
+        #     `_in_warmup` ✓ —— 因为判据改为"大盘 ADX 三档"（规则1 自带"连续≥2天+门槛递增"✓、
+        #     规则2 自带 MA20 ✓，见设计说明书 §3.4 ✓）。
+        #   ⚠️ `auto_warmup` 仅**兼容保留** ✗（不再有任何判档作用 ⇒ `ensure_warmed()` 已变 no-op ✓）。
         self.auto_warmup = bool(cfg.get('auto_warmup', False))
-        self._in_warmup = False              # ★ 预热中标记 ✓（**防 `decide` 递归** ✗✓）
         # ★【2026-09-27 可观测性 ✓】**配置快照**：每次构造都打一行 ✓（A/B 一眼可核对 ✓）
         logger.info(f'[RegimeRouter] 生效配置 ✓ enabled={self.enabled} '
-                    f'confirm_days={self.confirm_days} dir口径={self._dir_mode} '
+                    f'confirm_days={self.confirm_days} '
                     f'init_immediate={self.init_immediate} index={self.index_code} '
-                    f'in_memory={self.in_memory} 高位守门={HIGH_ADX_GUARD:g}')
+                    f'in_memory={self.in_memory} '
+                    f'判档=大盘ADX三档 ✓ rule_id ⇒ {_REGIME_BY_RULE_ID} ✓')
 
     # ------------------------------------------------------------------
     # 配置
@@ -210,71 +236,38 @@ class RegimeRouter:
             return {}
 
     # ------------------------------------------------------------------
-    # 分类（纯函数）
+    # ★★【2026-10-09 REQ-2026-009 ✓】**判档（唯一入口）** ✗→✓ ★★
+    #   ⚠️ 旧"纯阈值分档 + 缓冲带（迟滞）"（`_band_of` / `_lower_bound` / `classify` ✗）
+    #     **已整体删除** ✗✓（用户口径 ③："只是分档的规则变化了" ✓）。
     # ------------------------------------------------------------------
-    @classmethod
-    def _band_of(cls, adx_v: float) -> str:
-        """纯阈值分档（无缓冲带）：震荡 <20 / 萌芽 20~25 / 明确 >=25"""
-        for low, high, label in cls.STRENGTH_BANDS:
-            if low <= adx_v < high:
-                return label
-        return ''
+    def judge(self, trade_date: str) -> Dict:
+        """**判档 = 复用大盘 ADX 三档** ✓（单一真源 ✓；纯查询、**无状态** ✓）
 
-    @classmethod
-    def _lower_bound(cls, band: str) -> float:
-        """档位下界（震荡=0 / 萌芽=20 / 明确=25）；未知档位返回 -1"""
-        for low, _high, label in cls.STRENGTH_BANDS:
-            if label == band:
-                return low
-        return -1.0
-
-    @classmethod
-    def classify(cls, adx: float, plus_di: float = None, minus_di: float = None,
-                 current_band: str = '', buffer: float = None) -> str:
-        """ADX → 3 档 regime 之一（震荡 / 萌芽 / 明确）；入参非法时返回空字符串
-
-        Args:
-            adx: ADX 值
-            plus_di / minus_di: DI（保留入参以兼容调用方，当前**不参与**分类）
-            current_band: 当前生效档位；给定时启用**缓冲带（迟滞）**
-            buffer: 缓冲宽度，默认 `BAND_BUFFER`（1.0）
+        判据 ✓：`trading/index_adx_filter.py::index_position_cap()` ✓：
+          · 传 **`backtest_gate_config(self.cfg)`** ✓ ⇒ **硬钉 T-1** ✓（防前视 ✓，
+            与普通回测、与**逐票闸门**逐字同口径 ✓）；
+          · 传 `index_code=self.index_code` ✓（= yaml `index_code` ✓，与闸门同一指数 ✓）；
+          · 返回 `rule_id` ✓（`'high'`/`'low'`/`'other'` ✓）⇒ 由 `_REGIME_BY_RULE_ID` 映射档位键 ✓；
+          · ⚠️ **缺数据**（`error` 非空 ✓）⇒ `rule_id='other'` ✓ ⇒ **兜底** ✓（保守 ✓，与闸门同取向 ✓）。
 
         Returns:
-            '震荡' | '萌芽' | '明确'；无法判定时返回 ''
-
-        **缓冲带规则（2026-09-11，减少切换）**：
-            升档：`ADX >= 目标档下界 + buffer`
-            降档：`ADX <  当前档下界 − buffer`
-            否则保持 `current_band` —— 档位之间形成 2×buffer 宽的缓冲带。
-            例（buffer=1）：震荡→萌芽需 ADX≥21；萌芽→明确需 ADX≥26；
-                            明确→萌芽需 ADX<24；萌芽→震荡需 ADX<19。
+            `index_position_cap` 的原始返回 ✓（含 `cap/rule_id/rule/adx/dir/error/...` ✓）
         """
-        try:
-            adx_v = float(adx)
-        except (TypeError, ValueError):
-            return ''
-        # 说明：DI（plus_di / minus_di）自 2026-09-11 起不参与分类，
-        #      故**不再**对其做数值转换——缺失/非法都不应导致分档失败
-        #      （否则 DI 为空时整档丢失 → 决策回退 disabled）
+        from trading.index_adx_filter import (backtest_gate_config,
+                                              index_position_cap)
+        return index_position_cap(str(trade_date or ''),
+                                  backtest_gate_config(self.cfg),
+                                  index_code=self.index_code)
 
-        raw = cls._band_of(adx_v)
-        if not raw:
-            return ''
+    @staticmethod
+    def regime_of_rule_id(rule_id) -> str:
+        """`rule_id` ⇒ **档位键**（沿用旧名 ✓）；未知值 ⇒ **兜底档** ✓（保守 ✓）"""
+        return _REGIME_BY_RULE_ID.get(str(rule_id or ''), '震荡')
 
-        cur = str(current_band or '')
-        valid = [b[2] for b in cls.STRENGTH_BANDS]
-        if not cur or cur == raw or cur not in valid:
-            return raw
-
-        b = cls.BAND_BUFFER if buffer is None else float(buffer)
-        cur_low = cls._lower_bound(cur)
-        raw_low = cls._lower_bound(raw)
-
-        if raw_low > cur_low:            # 升档：需越过目标下界 + buffer
-            return raw if adx_v >= raw_low + b else cur
-        if raw_low < cur_low:            # 降档：需跌破当前下界 − buffer
-            return raw if adx_v < cur_low - b else cur
-        return raw
+    @staticmethod
+    def tag_of_rule_id(rule_id) -> str:
+        """`rule_id` ⇒ **判据名** ✓（'规则1' / '规则2' / '兜底' ✓，**仅展示用** ✓）"""
+        return _TAG_BY_RULE_ID.get(str(rule_id or ''), '兜底')
 
     # ------------------------------------------------------------------
     # 状态持久化
@@ -329,13 +322,8 @@ class RegimeRouter:
             logger.debug(f'回退查询 ADX 失败: {e}')
         return None
 
-    def raw_regime(self, trade_date: str, current_band: str = '') -> str:
-        """即时档位（未经平滑）；给定 current_band 时按缓冲带判定（迟滞）"""
-        rec = self._read_adx(trade_date)
-        if not rec:
-            return ''
-        return self.classify(rec.get('adx'), rec.get('plus_di'), rec.get('minus_di'),
-                             current_band=current_band)
+    # ★【2026-10-09 REQ-2026-009 ✓】原 `raw_regime()`（旧 band "即时档" ✗）**已删除** ✗✓
+    #   —— 新判据请看 `judge()` ✓；档位键/判据名见 `regime_of_rule_id()` / `tag_of_rule_id()` ✓。
 
     def recent_adx(self, trade_date: str, days: int = 5) -> List[Dict]:
         """读取【截至 trade_date（含当日）】的最近 N 个交易日 ADX（日期升序）
@@ -359,114 +347,58 @@ class RegimeRouter:
     # ------------------------------------------------------------------
     # ★【2026-09-27 用户要求 ✓】**判定依据**（一行 ✓，可直接 grep ✓）
     # ------------------------------------------------------------------
-    def _basis_line(self, trade_date: str, rec: Optional[Dict], active: str,
-                    f_state: Optional[AdxState] = None,
-                    mid_rev: bool = False, final: str = '',
-                    source: str = '', note: str = '') -> str:
+    def _basis_line(self, trade_date: str, cap: Dict, regime: str,
+                    count: int = 0, source: str = '') -> str:
         """把"这一天**为什么**是这个档"压成**一行** ✓（字段顺序固定 ⇒ 可 grep/比对 ✓）
 
-        字段 ✓：`ADX` ✓ · `原值档`（纯阈值 ✓）· `迟滞后档`（以当前生效档为基准 ✓）·
-        `dir` ✓ · `前日` ✓ · `曾见>40` ✓ · `降温` ✓ · `反转日` ✓ ·
-        `状态机档`（**同一原语**的输出 ✓）· `缓冲` ✓ · `生效档` ✓ · `来源` ✓ ·
-        `依据`（状态机自带的**人话理由** ✓，见 `AdxState.reason` ✓）
+        字段 ✓：`日期` · `档位`（**沿用键名** ✓）· ★**`判据`**（规则1/规则2/兜底 ＋ `rule_id` ✓）·
+        `ADX` ✓ · `dir` ✓ · `连续/门槛日递增`（仅规则1 ✓）· `归因`（**人话** ✓）·
+        `数据`（缺数据 ⇒ 兜底 ✓）· `来源` ✓ · `确认`（`confirm_days>1` 时 ✓）。
 
-        ⚠️ 纯日志 ✓：**不参与**任何判定 ✗、**不改**状态 ✗（可安全删除 ✓）。
+        ⚠️ 纯日志 ✓：**不参与**任何判定 ✗（可安全删除 ✓）。
         """
-        adx = (rec or {}).get('adx')
+        cap = cap or {}
+        rid = cap.get('rule_id')
         bits = [f'日期={trade_date}',
-                f'ADX={adx if adx is not None else "-"}',
-                f'原值档={self.classify(adx) or "-"}',
-                f'迟滞后档={self.classify(adx, current_band=active) or "-"}']
-        if f_state is not None:
-            bits += [f'dir={f_state.dir or "-"}',
-                     f'前日={f_state.prev_adx if f_state.prev_adx is not None else "-"}',
-                     f'反转日={"是" if mid_rev else "否"}',
-                     f'状态机档={f_state.band or "-"}',
-                     f'缓冲=±{self.BAND_BUFFER:g}']
-            # ★ 高位守门 ✓（无状态 ✓）：`adx ≥ 40` 且非上升 ⇒ 直接震荡 ✓ 的**可见依据** ✓
-            try:
-                if (f_state.dir != '上升' and f_state.adx is not None
-                        and float(f_state.adx) >= HIGH_ADX_GUARD):
-                    bits.append(f'高位守门=触发({float(f_state.adx):g}≥{HIGH_ADX_GUARD:g}'
-                                f'且dir≠上升)⇒震荡')
-            except (TypeError, ValueError):
-                pass
-            if f_state.reason:
-                bits.append(f'依据={f_state.reason}')
-        bits.append(f'生效档={final or "-"}')
+                f'档位={regime or "-"}',
+                f'判据={self.tag_of_rule_id(rid)}({rid or "-"})',
+                f'ADX={cap.get("adx") if cap.get("adx") is not None else "-"}',
+                f'dir={cap.get("dir") or "-"}']
+        if rid == 'high':
+            _streak = cap.get('high_streak')
+            bits += [f'连续={_streak if _streak is not None else "-"}天',
+                     f'门槛日递增={"是" if cap.get("high_step_up") else "否"}']
+        if cap.get('rule'):
+            bits.append(f'归因={cap.get("rule")}')
+        if cap.get('error'):
+            bits.append(f'数据={cap.get("error")}⇒兜底')
         if source:
             bits.append(f'来源={source}')
-        if note:
-            bits.append(f'备注={note}')
+        if count:
+            bits.append(f'确认={count}/{self.confirm_days}')
         return '[RegimeRouter] 判定依据 ✓ ' + ' '.join(bits)
 
     # ------------------------------------------------------------------
-    # ★【2026-09-28 用户口径 ✓】**首次启用预热** ✓ —— 消除开头 1~2 天的"无方向"✗
+    # ★★【2026-10-09 REQ-2026-009 ✓】**预热已不需要** ✗→✓（判据无状态 ✓）★★
+    #   ⚠️ 原 `_warmup_dates()`（取全历史 ADX 交易日 ✓）**已删除** ✗✓
+    #     —— 旧状态机（`band`/`dir` 逐日递推 ✗）是路径依赖才需预热 ✓；
+    #     新判据**逐日独立可判** ✓（规则1 的"连续 ≥2 天"由**数据回溯**得出 ✓）。
     # ------------------------------------------------------------------
-    def _warmup_dates(self, before: str) -> List[str]:
-        """取 `≤ before` 的**指数 ADX** 交易日（升序 ✓）—— 与回测预热**同一数据源** ✓"""
-        from trading.market_index_adx_dao import MarketIndexADXDAO
-        rows = MarketIndexADXDAO().query_range('19000101', before, self.index_code) or []
-        return [str(r.get('trade_date')) for r in rows if r.get('trade_date')]
 
     def ensure_warmed(self, trade_date: Optional[str] = None) -> int:
-        """**首次启用时预热一次** ✓：把状态机回放到目标日**之前** ✓ 再开始决策 ✓
+        """**no-op** ✓（保留仅为兼容调用方 ✓ —— **判档已无状态，无需预热** ✗✓）
 
-        背景 ✗✓（用户 2026-09-28 ✓）：`band`（迟滞 ✓）与 `dir`（两日同向 ＋ 没方向沿用 ✓）
-        都是**路径依赖** ✗ ⇒ 实盘**首次**启用时状态文件是空的 ✗ ⇒ 头 1~2 天的「方向」
-        为空 ✗（= "无方向"✗，用户要求**避免**✗）⇒ 本方法用**指数 ADX 全历史**补齐 ✓。
-
-        行为 ✓：
-          · **幂等** ✓：状态里已有 `adx_dir` ⇒ **直接返回 0** ✓（不重复回放 ✓）；
-          · 回放范围 ✓：`数据起点 → trade_date 之前的最后一个交易日` ✓
-            （`trade_date=None` ⇒ 按**今天** ✓）；
-          · 逐日 `decide(persist=True, verbose=False)` ✓（`persist=True` **必须** ✗：
-            否则跨日状态不落盘 ⇒ 回放白做 ✗）；
-          · **异常兜底** ✓：任何异常 ⇒ 返回 0 ✓ + 告警 ✓（**绝不阻断**实盘 ✓）。
-
-        ⚠️ 与 `decide` 的关系 ✓：由 `auto_warmup=True` 在 `decide` 首次调用时自动触发 ✓；
-        回放期间 `self._in_warmup=True` ✓ ⇒ **不会递归** ✗✓。
+        ⚠️ 为什么不再需要 ✗✓（设计说明书 REQ-2026-009 §3.4 ✓）：
+          新判据是"**对该日期直接判定**"✓ ——
+            · 规则1 的"连续 ≥2 天 + 门槛日递增"由**数据回溯**算出 ✓；
+            · 规则2 的"收盘 > MA20"同理 ✓；
+          ⇒ **任一交易日都可独立判定** ✓ ⇒ 结果与"回测起点"无关 ✓（§5-A4 ✓）。
+        ⇒ 旧"全历史逐日回放"（`_warmup_dates` ✗）**已删除** ✗✓。
 
         Returns:
-            实际回放天数 ✓（0 = 无需预热 / 取不到数据 / 失败 ✓）
+            **0** ✓（永远 ✓ —— 不再回放任何历史 ✓，调用方无需改动 ✓）
         """
-        try:
-            if not self.enabled and not self.manual.get('enabled'):
-                return 0
-            st = self._load_state()
-            if st.get('adx_dir'):
-                # 已有方向 ⇒ 说明此前预热过（或已自然累积 ✓）⇒ 幂等跳过 ✓
-                return 0
-            goal = str(trade_date or datetime.now().strftime('%Y-%m-%d'))
-            prev = goal
-            try:
-                from utils.trade_date_utils import get_previous_trading_day
-                prev = get_previous_trading_day(goal) or goal
-            except Exception:
-                prev = goal
-            dates = self._warmup_dates(prev)
-            if not dates:
-                logger.warning(f'[RegimeRouter] 首次预热 ✗ 取不到历史指数 ADX'
-                               f'（≤ {prev} ✓）⇒ 跳过 ✓（当日方向可能为空 ✗）')
-                return 0
-            self.reset_state()
-            self._in_warmup = True
-            try:
-                for d in dates:
-                    self.decide(d, persist=True, verbose=False)
-            finally:
-                self._in_warmup = False
-            _st = self._load_state()
-            logger.info(
-                f'[RegimeRouter] **首次启用预热** ✓ 回放 {len(dates)} 日'
-                f'（{dates[0]} ~ {dates[-1]}）⇒ 状态已对齐 ✓'
-                f'（band={_st.get("adx_band") or "-"} dir={_st.get("adx_dir") or "-"} ✓）'
-                f'—— 此后每日决策**不会**再出现"无方向" ✓')
-            return len(dates)
-        except Exception as e:
-            logger.warning(f'[RegimeRouter] 首次预热失败 ✗（按不预热继续 ✓）: {e}')
-            self._in_warmup = False
-            return 0
+        return 0
 
     # ------------------------------------------------------------------
     # 主入口
@@ -475,24 +407,23 @@ class RegimeRouter:
                verbose: bool = True) -> RouteDecision:
         """输出路由决策；任何异常均回退 disabled，绝不抛出
 
-        ⚠️ **防前视（重要）**：入参 `trade_date` 是【信号日】，调用方必须传
-        **前一交易日（T-1）**。本方法只读取 `trade_date` 及之前的 ADX
-        （`_read_adx` 的区间上界 = trade_date），但若调用方传入 T 日，
-        由于 T 日 ADX 需**当日收盘**后才能算出，即构成前视偏差。
-        回测引擎已统一传 T-1（见 `RegimeBacktestEngine._decide`）。
+        ★★【2026-10-09 REQ-2026-009 ✓】**判档已改为复用大盘 ADX 三档** ✗→✓ ★★
+          · 判据 = `judge(trade_date)` ✓（= `index_position_cap()['rule_id']` ✓，**单一真源** ✓）；
+          · **无状态** ✓ ⇒ 不再读写状态机 ✓（`persist` 参数**保留但已无效** ✗✓，仅为签名兼容 ✓）；
+          · 档位键**沿用旧名** ✓（`明确`/`萌芽`/`震荡` ✓）⇒ yaml/界面**零改动** ✓；
+          · 四键（`selector`/`timing`/`position`/`buy_execution`）**一律取自配置** ✓（你在前端设置 ✓）。
+
+        ⚠️ **防前视（重要）**：入参 `trade_date` 是【信号日】✓，调用方必须传
+        **前一交易日（T-1）** ✓（`RegimeBacktestEngine._decide` 已如此 ✓）；
+        `judge()` 内部再经 `backtest_gate_config` ✓ **硬钉 T-1** ✓ ⇒ **双保险** ✓。
 
         Args:
             trade_date: 【信号日】✓（调用方须传 **T-1** ✓）
-            persist: 是否落状态 ✓（预热/回放可关 ✓）
+            persist: ⚠️ **已无效** ✗（判档无状态 ✓；保留仅为调用方签名兼容 ✓）
             verbose: 是否输出「**判定依据**」一行 ✓（默认**开** ✓）——
-                这是本次决策**唯一**的 INFO 明细 ✓（用户口径 2026-09-27 ✓：
-                「每次决策只保留这一条」✓）。「风格切换/生效决策/解除降温」均已降为
-                **DEBUG** ✗（信息未丢 ✓：判定依据行含 `原值档/迟滞后档/dir/降温/反转日/
-                状态机档/生效档/来源/依据` ✓）。
-                ⚠️ **预热必须传 `False`** ✗✓（`RegimeBacktestEngine._warmup_router` ✓）：
-                预热要连续回放 **2020 → 起点**（上千日 ✗）⇒ 逐日打会淹没主回测日志 ✗✗
-                （实测踩过 ✓）；关掉后本次决策**零 INFO** ✓，预热只留"进入/解除降温"结论事件 ✓。
-                ⚠️ 该开关**只影响日志** ✗ —— **不改**任何判定/状态/持久化 ✓。
+                这是本次决策**唯一**的 INFO 明细 ✓；字段见 `_basis_line()` ✓
+                （`档位/判据/ADX/dir/连续/门槛日递增/归因/来源` ✓）。
+                ⚠️ 该开关**只影响日志** ✗ —— **不改**任何判定 ✓。
         """
         decision = RouteDecision()
         try:
@@ -500,146 +431,79 @@ class RegimeRouter:
                 decision.source = 'disabled'
                 return decision
 
-            # ★【2026-09-28 用户口径 ✓】**首次启用自动预热** ✓（`auto_warmup: true` 时生效 ✓）
-            #   动机 ✗✓：实盘**首次**启用时状态为空 ⇒ 头 1~2 天「方向」为空 ✗（"无方向"✗）
-            #   ⇒ 先 `ensure_warmed()` 前溯把状态补齐 ✓（**幂等** ✓；`_in_warmup` 防递归 ✓）
-            if self.auto_warmup and not self._in_warmup:
-                self.ensure_warmed(trade_date)
+            # ★★【2026-10-09 REQ-2026-009 ✓】**判档 = 大盘 ADX 三档** ✗→✓（**无状态** ✓）★★
+            #   · 旧"状态机推进（`band` 迟滞 ✗ + `dir` ✗）+ `regime_of`"**已整体移除** ✗✓；
+            #     新判据**自带确认**（规则1：连续≥2天 ＋ 门槛日递增 ✓；规则2：收盘>MA20 ✓，
+            #     见设计说明书 §3.4 ✓）⇒ **不需要**任何状态/预热 ✓；
+            #   · ⚠️ 旧字段 `raw_regime`（旧 band 即时档 ✗）**恒为空** ✓（保留字段仅为兼容 ✓）；
+            #   · 防前视 ✓：`judge()` 内部经 `backtest_gate_config` **硬钉 T-1** ✓
+            #     （与普通回测、与逐票闸门**逐字同口径** ✓）。
+            cap = self.judge(trade_date)                        # ★ 唯一判据 ✓
+            rid = str(cap.get('rule_id') or 'other')
+            regime = self.regime_of_rule_id(rid)                # ★ 键名**沿用** ✓
+            decision.rule_id = rid
+            decision.tag = self.tag_of_rule_id(rid)             # ★ 判据名（展示 ✓）
+            decision.rule = str(cap.get('rule') or '')          # ★ 中文归因 ✓
+            decision.adx = cap.get('adx')
+            decision.dir = str(cap.get('dir') or '')
+            decision.high_streak = cap.get('high_streak')
+            decision.high_step_up = cap.get('high_step_up')
+            decision.error = str(cap.get('error') or '')
 
-            # 当前生效档（缓冲带需要）
-            st = self._load_state()
-            active = st.get('active_regime') or ''
-
-            # 即时档（**纯阈值** ✓，仅供日志/排查 ✓）
-            rec = self._read_adx(trade_date)
-            raw = ''
-            if rec:
-                decision.raw_regime = self.classify(rec.get('adx'))
-
-            # ★★【2026-09-28 用户口径 ✓】**状态机推进 + 统一判定** ✗→✓ ★★
-            #   · 状态机**无条件**推进 ✓（**不再有降温开关** ✗）——
-            #     大盘档位/方向与个股走**同一条路径** ✓（`utils.stock_adx_state.step` ✓）；
-            #   · 判定式**只有** `regime_of` ✓（= `band + dir` ✓）**一处** ✓ ——
-            #     个股 `allows_entry` ✓ 与大盘本处 ✓ 是**同一行代码** ✓
-            #     ⇒ **大盘「明确」 ⟺ 个股「放行」** ✓✓（用户要求"个股和大盘统一"✓）；
-            #   · `band` 的**缓冲带（迟滞）保留** ✓（用户 2026-09-28 明确要求 ✓）；
-            #   · ⚠️ **降温机制已整体移除** ✗✓（`cooled` / 峰值 `40` / 强制「震荡」/
-            #     "连升两日解除" ✗ —— 用户口径：**过于复杂、很难理解** ✗）。
-            f_state: Optional[AdxState] = None
-            prev_f_state: Optional[AdxState] = None   # ★ 供「判定依据」日志 ✓
-            mid_rev = False                           # ★ 反转日标志 ✓（只算一次 ✓）
-            if rec:
-                # 复用个股侧原语 ✓（**单一事实源** ✓）：逐日推进 `band`/`dir` ✓
-                f_state = AdxState(
-                    band=st.get('adx_band') or '',
-                    dir=st.get('adx_dir') or '',
-                    adx=st.get('adx_state'),
-                    prev_adx=st.get('adx_prev'))
-                prev_f_state = f_state          # ★ 步进**前** ✓（判据需"步进前的 band"✓）
-                f_state = _adx_step(f_state, rec.get('adx'),
-                                    dir_mode=self._dir_mode)   # ★ 与个股**同口径** ✓
-                self._adx_state = f_state
-                # ★ 反转日判据**只算一次** ✗✓（日志与判定**共用** ✓
-                #   ⇒ 杜绝"日志说命中、分支没走"这类两处口径漂移 ✗）
-                mid_rev = is_mid_reversal(f_state.dir, prev_f_state.band,
-                                          rec.get('adx'))
-                # ★ **统一判定** ✓：`band + dir`（**个股同一函数** ✓）
-                raw = regime_of(f_state)
-                # ★【2026-09-28 用户要求 ✓】**避免出现"无方向"** ✗→✓（大盘侧**同口径** ✓）：
-                #   保证来源 = **前溯** ✓：回测由 `RegimeBacktestEngine._warmup_router`
-                #   **从数据起点逐日回放** ✓；实盘等价物 = **状态文件持久化** ✓
-                #   （`adx_band/adx_dir/adx_state/adx_prev` ✓）。
-                #   ⇒ 若仍为空 ✗ ⇒ **预热/状态缺失** ✗ ⇒ 告警 ✓
-                #     （表现 = 按"非上升"保守处理 ✓ ⇒ 最多判「萌芽/震荡」✓，绝不会误判「明确」✓）。
-                if not f_state.dir:
-                    logger.warning(
-                        f'[RegimeRouter] {trade_date} **方向为空** ✗ ⇒ **前溯/预热不足** ✗'
-                        f'（band={f_state.band or "-"} adx={f_state.adx} ✓）'
-                        f'⇒ 按"非上升"保守处理 ✓（回测请查 `_warmup_router` ✓）')
-                # ★ 状态机**必须持久化** ✗✓ —— 档位/方向都是**路径依赖** ✓
-                #   （不存 ⇒ 次日 `prev_adx` 变 `None` ⇒ 迟滞与"两日同向"全失效 ✗，实测踩过 ✓）
-                st.update({
-                    'adx_band': f_state.band,
-                    'adx_dir': f_state.dir,
-                    'adx_state': f_state.adx,
-                    'adx_prev': f_state.prev_adx,
-                })
-
-            if not raw:
-                # 无 ADX 数据 → 沿用上一个已生效 regime
-                if active and self.rules.get(active):
+            # ★ 确认天数（★ **无状态实现** ✓：前溯若干交易日的**同一判据** ✓）
+            #   ⚠️ 与旧"状态机连续计数"**不同** ✗✓：旧法靠逐日递推的状态（路径依赖 ✗），
+            #     本法则**独立回放**（`_confirm_count` ✓）⇒ 结果与回测起点**无关** ✓（§5-A4 ✓）。
+            #   ⚠️ `confirm_days = 1`（**当前 yaml 取值** ✓）⇒ **不附加确认** ✓（零额外查询 ✓）。
+            count = 1
+            if self.confirm_days > 1:
+                count = self._confirm_count(trade_date, rid)
+                if count < self.confirm_days and not self.init_immediate:
+                    decision.source = 'pending'
+                    decision.confirm_count = count
                     if verbose:
-                        logger.info(self._basis_line(
-                            trade_date, rec, active, f_state, mid_rev,
-                            final=active, source='stale',
-                            note='无 ADX 数据 ⇒ 沿用上一档'))
-                    return self._build(active, decision, int(st.get('pending_count') or 0),
-                                       source='stale')
-                decision.source = 'disabled'
-                return decision
-
-            pending = st.get('pending_regime') or ''
-            count = int(st.get('pending_count') or 0)
-
-            if raw == pending:
-                count += 1
-            else:
-                pending, count = raw, 1
-
-            switched = False
-            if not active and self.init_immediate:
-                active = raw          # 首次运行立即生效（避免空等 confirm_days）
-            elif count >= self.confirm_days and raw != active:
-                # ⚠️【2026-09-27 用户口径 ✓】只保留「判定依据」一行 ⇒ 本条降为 **DEBUG** ✗
-                #   （信息未丢 ✓：判定依据行的 `生效档=` / `迟滞后档=` / `依据=` 已覆盖 ✓）
-                logger.debug(f'[RegimeRouter] 风格切换 {active} → {raw}'
-                             f'（连续 {count} 日确认）')
-                active = raw
-                count = 0
-                switched = True
-
-            if persist:
-                _payload = {
-                    'active_regime': active,
-                    'pending_regime': pending,
-                    'pending_count': count,
-                    'last_trade_date': str(trade_date),
-                }
-                # ★ 状态机**必须随状态文件持久化** ✗✓ —— 档位/方向都是**路径依赖** ✓
-                #   （不存 ⇒ 次日 `prev_adx` 为 `None` ⇒ 迟滞与"两日同向"全失效 ✗，实测踩过 ✓）
-                _payload.update({k: st.get(k) for k in
-                                 ('adx_band', 'adx_dir', 'adx_state', 'adx_prev')})
-                self._save_state(_payload)
-
-            if not active:
-                # 尚未确认出生效 regime（等待中，仅 init_immediate=False 时出现）→ 不干预调用方
-                decision.source = 'pending'
-                decision.confirm_count = count
-                if verbose:
-                    logger.info(self._basis_line(
-                        trade_date, rec, active, f_state, mid_rev,
-                        final=active, source='pending',
-                        note=f'等待确认：目标={raw} 连续 {count}/{self.confirm_days} 日'))
-                logger.debug(f'[RegimeRouter] 等待确认中（{raw} 连续 {count}/{self.confirm_days} 日）')
-                return decision
+                        logger.info(self._basis_line(trade_date, cap, regime,
+                                                     count, 'pending'))
+                    return decision
 
             if verbose:
-                logger.info(self._basis_line(trade_date, rec, active, f_state,
-                                             mid_rev, final=active,
-                                             source='auto'))
-            result = self._build(active, decision, count, source='auto')
-            if switched:
-                # ⚠️【2026-09-27 用户口径 ✓】只保留「判定依据」一行 ⇒ 本条降为 **DEBUG** ✗
-                #   （要"选股/择时/仓位"时把日志级别调到 DEBUG ✓，或见下方可选项 ✓）
-                logger.debug(f'[RegimeRouter] 生效决策: {result.regime} | '
-                             f'选股={result.selector_strategy or (NO_SELECTION_LABEL + "(结果置0)")} '
-                             f'择时={result.timing_strategy} '
-                             f'仓位={result.position_ratio:.0%}')
+                logger.info(self._basis_line(trade_date, cap, regime, count, 'auto'))
+            result = self._build(regime, decision, count, source='auto')
+            logger.debug(f'[RegimeRouter] 生效决策: {result.regime}（{result.tag}）| '
+                         f'选股={result.selector_strategy or (NO_SELECTION_LABEL + "(结果置0)")} '
+                         f'择时={result.timing_strategy} '
+                         f'仓位={result.position_ratio:.0%}')   # ★ 四者**均取自配置** ✓
             return result
 
         except Exception as e:
             logger.warning(f'[RegimeRouter] 决策异常，回退 disabled: {e}')
             return RouteDecision(source='disabled')
+
+    def _confirm_count(self, trade_date: str, rule_id: str) -> int:
+        """**前溯同档天数** ✓（**无状态** ✓）：自 `trade_date` 往前数，**判据相同**的连续天数 ✓
+
+        用途 ✓：`confirm_days > 1` 时的"确认" ✓。
+        ⚠️ 与旧"状态机连续计数"**不同** ✗✓：旧法靠**逐日递推状态**（路径依赖 ⇒ 需预热 ✗）；
+          本法则**独立回放**若干日 ✓ ⇒ 结果与**回测起点无关** ✓（设计说明书 §5-A4 ✓）。
+        ⚠️ 前溯上限 = `confirm_days - 1` 日 ✓（防误配超大值空转 ✗）；
+        ⚠️ 取不到交易日历时 ⇒ 返回 **1** ✓（= 不附加确认 ✓，**绝不阻断** ✓）。
+        """
+        n = max(1, int(self.confirm_days or 1))
+        if n <= 1:
+            return 1
+        try:
+            from utils.trade_date_utils import get_previous_trading_day
+        except Exception:
+            return 1
+        cnt, d = 1, str(trade_date or '')
+        for _ in range(n - 1):
+            try:
+                d = get_previous_trading_day(d) or ''
+            except Exception:
+                d = ''
+            if not d or str(self.judge(d).get('rule_id') or '') != rule_id:
+                break
+            cnt += 1
+        return cnt
 
     def _build(self, regime: str, decision: RouteDecision, count: int,
                source: str = 'auto') -> RouteDecision:

@@ -27,8 +27,10 @@ let backtestConfig = {
             std_dev: 2
         }
     },
-    stop_loss: -0.05,  // 止损 5%
-    take_profit: 0.15,
+    // ★【2026-10-09 单位统一 ✓】初始值也用**百分数** ✗✓（原 `-0.05 / 0.15` 是"小数"写法 ✗
+    //   ⇒ 与 yaml（`-6` / `30` ✓）相差 100 倍 ✓ —— 属"配置漂移"来源 ✓，一并修正 ✓）
+    stop_loss: -6,     // 止损 6%（**负数** ✓）
+    take_profit: 30,   // 止盈 30%
     max_hold_days: 10,
     enable_friday_buy_ban: true,      // 周五禁买
     enable_dynamic_stop_loss: true    // 持股3天内动态止损（2/3）
@@ -295,22 +297,99 @@ async function saveBacktestParams() {
         // 收集配置数据
         const initialCapitalInput = document.getElementById('params-initial-capital');
         const scoreThresholdInput = document.getElementById('params-score-threshold');
-        const buyAmountInput = document.getElementById('params-buy-amount');
+        // ★【2026-10-09 用户要求 ✓】`buy_amount`（「买入金额」）**已从前端移除** ✗✓
+        //   （用户原话："**买入金额 这个参数是没有使用的，应该从前端去除**" ✓）；
+        //   ⚠️ 白名单**保留**该键 ✗✓ ⇒ 下面"启动回测"那条链仍能读到 yaml 值 ✓（零连带影响 ✓）
         const maxDailyBuysInput = document.getElementById('params-max-daily-buys');
         const stopLossInput = document.getElementById('params-stop-loss');
         const takeProfitInput = document.getElementById('params-take-profit');
-        const maxHoldDaysInput = document.getElementById('params-max-hold-days');
+        const maxHoldDaysInput = document.getElementById('params-hold-period');
+        // ★【2026-10-09 用户要求 ✓】移动止损「回撤比例」（**主区**控件 ✓ —— 不用
+        //   「高级参数」里的 `_num` ✗：那个 helper 只在 `#params-advanced` 块内可见 ✓）
+        const trailingDrawdownInput = document.getElementById('params-trailing-drawdown-pct');
         
         const params = {
             config_name: '默认配置',
             score_threshold: parseFloat(scoreThresholdInput?.value) || 60,
             hold_period: parseInt(maxHoldDaysInput?.value) || 10,
-            stop_loss: parseFloat(stopLossInput?.value) * 100, // 转换为百分比
-            take_profit: parseFloat(takeProfitInput?.value) * 100, // 转换为百分比
+            // ★★【2026-10-09 用户要求 ✓】**单位统一为「%」** ✗→✓
+            //   动机 ✗✓：本页原填**小数**（`0.05` ✗）⇒ yaml 存**百分数**（`-6` ✗）
+            //     两侧来回换算正是**历史事故源** ✗ —— 实测：`-6` 被回填成 `-0.06` ✗
+            //     与控件 `min="0.01"` ✗ **自相矛盾** ✗✓（浏览器直接标红 ✗）；
+            //   ⇒ 统一为「**直接填百分数**」✓ —— 与 yaml ✓ / 数据库 ✓ / 日志 ✓ /
+            //     **批量回测页**（`backtest-batch.js:1343` "数据库存的是百分比，直接使用" ✓）
+            //     **四处同一口径** ✓✓。
+            //   ⚠️ **止损必须取负** ✗✓：yaml 约定"负数 = 止损" ✓ ⇒ 用 `-Math.abs(...)` ✓
+            //     （否则你填 `6` 会被存成 **+6** ⇒ 语义变成"止盈"✗✗ —— 灾难级 ✓）。
+            stop_loss: -Math.abs(parseFloat(stopLossInput?.value)) || -6,
+            take_profit: parseFloat(takeProfitInput?.value) || 30,
             initial_capital: parseFloat(initialCapitalInput?.value) || 300000,
-            buy_amount: parseFloat(buyAmountInput?.value) || 100000,
+            // ⚠️ `buy_amount` **不再提交** ✗✓（前端已移除 ✓ —— 用户要求 ✓；白名单仍保留 ✓
+            //    ⇒ yaml/DB 里的旧值**逐字不动** ✓，不会有"被清成 0"的副作用 ✗）
             max_daily_buys: parseInt(maxDailyBuysInput?.value) || 5
         };
+
+        // ★★【2026-10-09 用户要求 ✓】**移动止损「回撤比例」** ✗→✓（前端可设 ✓）
+        //   · 单位 = **%** ✓（yaml 里就是 `8` ✓，**不做 ×100 / ÷100 换算** ✗✓）
+        //   · 留空 ⇒ 发 **null** ⇒ 后端把该键**还原为注释** ✓ = 走代码默认（**8%** ✓）
+        //     —— ⚠️ **绝不**把空值变成 **0** ✗✓（0 ⇒ 最高价原价止损 ⇒ 语义全变 ✗）
+        if (trailingDrawdownInput) {
+            const _tv = (trailingDrawdownInput.value === null
+                || trailingDrawdownInput.value === undefined)
+                ? '' : String(trailingDrawdownInput.value).trim();
+            const _tn = _tv === '' ? NaN : Number(_tv);
+            params.trailing_drawdown_pct = Number.isFinite(_tn) ? _tn : null;
+        }
+
+        // ★★【2026-10-10 用户要求 ✓】**移动止损「ADX 分档」4 键保存侧接线** ✗→✓ ★★
+        //   用户原话 ✓："**建议先简化，只根据 adx 分档**" ✓
+        //   · `trailing_mode` ✓：**下拉**（`''` ⇒ 发 null ⇒ 后端还原为注释 ⇒ 走默认
+        //     `fixed` ✓）；取值 `fixed` / `adx_scaled` ✓（字符串**原样**写 yaml ✓）；
+        //   · 三态倍数 ✓：与上面同一条口径 ✗✓ —— **留空发 null** ✓、
+        //     **绝不把空值变成 0** ✗✓（`0` ⇒ 止损贴着最高价 ⇒ 语义全变 ✗）。
+        const _trailingModeSel = document.getElementById('params-trailing-mode');
+        if (_trailingModeSel) {
+            const _mv = String(_trailingModeSel.value || '').trim();
+            params.trailing_mode = _mv === '' ? null : _mv;
+        }
+        // ⚠️⚠️ **必须字面量逐个写** ✗✓ —— 守卫 `test_backtest_config_store.py::
+        //   TestExtraKeysAllHaveFrontendControls` 要求 `params.<键> = ` 以**字面量**出现 ✓
+        //   ⇒ 用 `params[_k] =`（动态键）会**看不见** ✗ ⇒ 当场红 ✓（本项目已踩过一次 ✓）。
+        //   ★ 2026-10-12 ✓：三档简化为**两档** ✓ ⇒ 只留 2 个键 ✓
+        //     （【基础】档固定 ×1.0 ✓ ⇒ **无键** ✓）。
+        const _tsKWide = document.getElementById('params-trailing-adx-k-wide');
+        if (_tsKWide) {
+            const _t1 = (_tsKWide.value === null || _tsKWide.value === undefined)
+                ? '' : String(_tsKWide.value).trim();
+            const _n1 = _t1 === '' ? NaN : Number(_t1);
+            params.trailing_adx_k_wide = Number.isFinite(_n1) ? _n1 : null;
+        }
+        // ★★【2026-10-12 用户要求 ✓】旧「缓冲带下沿（ADX）」键 `trailing_adx_wide_exit_adx`
+        //   **已整体删除** ✗（用户："**不需要 adx<20 的缓冲**…" ✓）⇒ 换成本「保持方向口径」✓。
+        const _tsHoldBull = document.getElementById('params-trailing-adx-wide-hold-bull');
+        if (_tsHoldBull) {
+            const _t2 = (_tsHoldBull.value === null || _tsHoldBull.value === undefined)
+                ? '' : String(_tsHoldBull.value).trim();
+            // ★ **三态** ✓：留空 ⇒ null（后端还原为注释 ⇒ 走默认 `true` ✓）；
+            //   `'true'`/`'false'` ⇒ **原样布尔** ✓（**绝不**把空值写成 `false` ✗ —— 那会把
+            //   "未配置"这个语义抹掉 ✗，与上面 `trailing_mode` 同一条纪律 ✓）。
+            params.trailing_adx_wide_hold_bull = _t2 === '' ? null : (_t2 === 'true');
+        }
+
+        // ★★【2026-10-10 用户要求 ✓】**加仓标的止损（3 键）：保存侧接线已移除** ✗ ★★
+        //   用户原话 ✓："**前端去除加仓标的止损的相关设置，默认为否，不启用**" ✓
+        //   · 原先这里把 3 个控件读成 `params.enable_add_stop` /
+        //     `add_stop_return_threshold` / `add_stop_drawdown_pct` ✗ ⇒ **已删** ✗；
+        //   · 控件与后端白名单登记也**一并拔掉** ✓（`index.html` ✓ /
+        //     `backtest_config_store.EXTRA_KEYS` ✓）⇒ 不会再"半边接线"✗；
+        //   · **默认不启用** ✓（内核 `DEFAULT_ENABLE_ADD_STOP = False` ✓）；
+        //     要启用 ⇒ 手改 `config/backtest_engine_config.yaml` 写 `enable_add_stop: true` ✓；
+        //   · ⚠️ 千万**别**在这里补"把 `enable_add_stop` 赋成 false"这类接线 ✗ ——
+        //     那会**每次保存都把它写进 yaml**✗（= 从"跟随默认"✗ 变成"显式关"✗，
+        //     以后再改内核默认就不生效了 ✗✓）。
+        //     （★ 此处**刻意不写出**赋值的字面串 ✗✓ —— 免得与
+        //       `test_backtest_config_store.py` 的"`params.<键> =` 即算接线"✗ 判据
+        //       打架 ⇒ 将来有人误以为控件只是"被隐藏"✗。此处即为最小示例 ✓。）
 
         // 【2026-09-27 新增】模式与开关 ✓（写入 `config/backtest_engine_config.yaml` ✓）
         //   选「跟随回测模式」（空值 ✓）⇒ 发送 **null** ✓
@@ -360,8 +439,14 @@ async function saveBacktestParams() {
                 const v = _blank(id);
                 return (v === 'true') ? true : (v === 'false' ? false : v);
             };
+            // ★【2026-11-12 用户要求 ✓】**复选框**（三条规则逐条启用 ✓）：
+            //   ⚠️ checkbox 的 `.value` 恒为 'on' ✗ ⇒ **必须读 `.checked`** ✓；
+            //   控件缺失（旧页面缓存 ✓）⇒ undefined ⇒ 不发该键 ✓（绝不清空用户配置 ✗）
+            const _chk = (id) => {
+                const el = document.getElementById(id);
+                return el ? !!el.checked : undefined;
+            };
             params.enable_stock_adx_filter = _bool('params-enable-stock-adx-filter');
-            params.adx_entry_mode = _blank('params-adx-entry-mode');
             params.adx_dir_mode = _blank('params-adx-dir-mode');
             // ★★【2026-09-30 用户要求 ✓】个股放行新增「`close(T-1) > MA20`」✗→✓
             //   ⚠️ **只约束首仓** ✗✓（加仓不判 ✓ —— 加仓只看 `dir=上升` ✓）
@@ -384,33 +469,73 @@ async function saveBacktestParams() {
             if (_lo !== null && _hi !== null) _rng.push(_lo, _hi);
             if (_lo2 !== null && _hi2 !== null) _rng.push(_lo2, _hi2);
             params.adx_entry_range = _rng.length ? _rng : null;
-            const _bandsEl = document.getElementById('params-adx-entry-bands');
-            const _picked = _bandsEl
-                ? Array.from(_bandsEl.selectedOptions).map((o) => o.value) : [];
-            params.adx_entry_bands = _picked.length ? _picked : null;
             params.index_adx_code = _blank('params-index-adx-code');
             params.index_adx_dir_mode = _blank('params-index-adx-dir-mode');
             params.enable_index_position_cap = _bool('params-enable-index-position-cap');
+            // ★★【2026-10-08 用户要求 ✓】规则1 的「**ADX>25 连续 ≥N 天**」门槛 ✓
+            //   留空 ⇒ null ⇒ 后端把该键**还原为注释** ✓ = 走代码默认（**2 天** ✓）
+            //   ⚠️ **只作用于规则1** ✗✓（规则2 不受影响 ✓）；填 1 = 旧行为 ✓（A/B 用 ✓）
+            // ★【2026-10-08 ✓】规则1 的"连续 ≥N 天且**逐日递增**"门槛 ✓
+            //   ⚠️ 规则1 的「收盘 > MA20」**已按用户要求删除** ✗✓（存/回填/控件一并清掉 ✓，
+            //     不留僵尸键 ✗；规则2 的同名开关在下方，原样保留 ✓）
+            // ★★【2026-10-13 用户要求 ✓】**规则2 的同名门槛** ✗→✓（镜像规则1 ✓）
+            //   用户原话 ✓："**规则2入场也采用类似规则1，增加门槛日限制。**" ✓
+            //   留空 ⇒ **null** ⇒ 后端把该键还原为注释 ✓ = 走代码默认（**2** ✓）；
+            //   填 1 = 旧行为 ✓（A/B 用 ✓）
+            // ★★【2026-10-09 用户要求 ✓（REQ-2026-011）】规则1 的**方向条件**（`dir 上升 或 多头` ✓）
+            //   留空 ⇒ **null** ⇒ 后端把该键**还原为注释** ✓ = 走代码默认（**开启** ✓）
+            //   ⚠️ `false` 必须原样发 ✗（别用 `||` 兜底 ⇒ 会被当空值吞掉 ✗）
+            // ★★【2026-11-12 用户要求 ✓】**v2.2 每档独立配置** ✗→✓
+            //   每档 5 键（下限 / 上限 / 方向 / 均线 / 仓位）+ 其他档比例 ✓
+            //   ⚠️ 留空 ⇒ null ⇒ 后端还原为注释 ✓ = 走该档默认 ✓；
+            //      ★ **填 0 是有效值**（= 该档不给仓 ✓）—— 不得用 `||` 兜底 ✗。
+            // 规则1/2（恒启用）
             params.index_cap_high_adx = _num('params-index-cap-high-adx');
+            params.index_cap_high_adx_upper = _num('params-index-cap-high-adx-upper');
             params.index_cap_high_ratio = _num('params-index-cap-high-ratio');
+            params.index_cap_high_min_days = _num('params-index-cap-high-min-days');
             params.index_cap_low_adx = _num('params-index-cap-low-adx');
             params.index_cap_low_ratio = _num('params-index-cap-low-ratio');
-            params.index_cap_other_ratio = _num('params-index-cap-other-ratio');
+            params.index_cap_low_min_days = _num('params-index-cap-low-min-days');
+            params.index_cap_low_require_above_ma =
+                _bool('params-index-cap-low-require-above-ma');
+            params.index_cap_ret60_floor = _num('params-index-cap-ret60-floor');
+            params.index_cap_ret60_ma_period = _num('params-index-cap-ret60-ma-period');
+            params.index_cap_v22_r5_min = _num('params-index-cap-v22-r5-min');
+            params.index_cap_v22_r5_max = _num('params-index-cap-v22-r5-max');
+            params.index_cap_v22_r5_dir = _blank('params-index-cap-v22-r5-dir');
+            params.index_cap_v22_r5_ma = _blank('params-index-cap-v22-r5-ma');
+            params.index_cap_v22_r5_ratio = _num('params-index-cap-v22-r5-ratio');
+            params.index_cap_v22_r5_pos = _blank('params-index-cap-v22-r5-pos');
+            params.index_cap_v22_other_ratio = _num('params-index-cap-v22-other-ratio');
+            // ★【2026-11-12 用户要求 ✓】三条规则逐条开关（false = 停用 ⇒ 回测 A/B）
+            params.index_cap_rule1_enabled = _chk('params-index-cap-rule1-enabled');
+            params.index_cap_rule2_enabled = _chk('params-index-cap-rule2-enabled');
+            params.index_cap_rule3_enabled = _chk('params-index-cap-rule3-enabled');
             // ★★【2026-09-30 用户要求 ✓】规则2 **附加条件**（`ADX<18` 时还须**收盘 > MA20** ✓）
             //   留空 ⇒ **null** ⇒ 后端把该键**还原为注释** ✓ = 走代码默认（**开启** ✓）
             //   ⚠️ `false` 必须原样发 ✗（别用 `||` 兜底 ⇒ 会被当空值吞掉 ✗）
-            params.index_cap_low_require_above_ma =
-                _bool('params-index-cap-low-require-above-ma');
             params.index_cap_ma_period = _num('params-index-cap-ma-period');
-            // ★★【2026-10-05 用户要求 ✓】**板块回退**（全A 不放行 ⇒ 看科创板/创业板 ✓）
-            //   留空 ⇒ null ⇒ 后端把该键**还原为注释** ✓ = 走代码默认（**开启** ✓ / 两个默认代码 ✓）
-            //   ⚠️ `false` 必须原样发 ✗（别用 `||` 兜底 ⇒ 会被当空值吞掉 ✗）
-            //   ★ 同日口径二次调整 ✓："**双创同时放行 ⇒ 整体不放行**" ✓ 在**后端判定层** ✓
-            //     ⇒ **前端无需改动** ✗✓（也不新增控件 ✓）
-            params.index_cap_board_fallback =
-                _bool('params-index-cap-board-fallback');
-            params.index_cap_star_code = _blank('params-index-cap-star-code');
-            params.index_cap_chinext_code = _blank('params-index-cap-chinext-code');
+            // ★【2026-11-12 用户要求 ✓】**板块回退已整体删除** ✗✓
+            //   ⇒ 这里不再发送 `index_cap_board_fallback` / `index_cap_star_code` /
+            //     `index_cap_chinext_code` 三个键 ✓（后端白名单也已移除 ✓）。
+            // ★★【2026-10-10 用户要求 ✓】**三条「拥挤度应用阈值」上前端** ✗→✓
+            //   用户原话 ✓："**板块拥挤度的相关应用阈值作为参数在前端设置。**" ✓
+            //   ★【2026-11-12 ✓】原 ① `index_cap_crowding_max_pct`（板块回退放行上限）
+            //     已随板块回退**一并删除** ✗✓；现在只剩：
+            //   ① `board_crowding_stop_buy_pct`（默认 96 ✓）= 停买线 ✓；
+            //   ② `board_crowding_sell_pct`（默认 99 ✓）= 卖出线 ✓。
+            //   ⚠️ 留空 ⇒ `_num` 返回 **null** ⇒ 后端把该键**还原为注释** ✓ = 走代码默认 ✓；
+            //   ⚠️ ★ **填 `0` 是有效值** ✗✓（= **关闭该条** ✓ —— 绝不能用 `|| ` / `? :` 兜底 ✗
+            //     ⇒ 否则 `0` 会被当假值吞掉 ⇒ 用户"填了 0 却没关掉"✗✓）
+            params.board_crowding_stop_buy_pct =
+                _num('params-board-crowding-stop-buy-pct');
+            params.board_crowding_sell_pct =
+                _num('params-board-crowding-sell-pct');
+            // ★★【2026-10-08 用户需求 ✓ REQ-2026-008】**池排序（持仓股优先 + K2）** ✗→✓
+            //   留空 ⇒ **null** ⇒ 后端把该键**还原为注释** ✓ = 回落 `reverse_pool_order`
+            //     ⇒ 再回落默认 `added_asc`（= 现状 ✓）；**绝不**把空值写成 0 ✗✓
+            params.pool_order = _blank('params-pool-order');
         }
         
         // 调用后端API保存配置
@@ -444,6 +569,32 @@ async function saveBacktestParams() {
 }
 
 /**
+ * ★★【2026-10-10 用户要求 ✓】**「参数总览（条目式）」渲染器与加载器：已整块删除** ✗ ★★
+ *
+ *   原文 ✅→❌ 沿革 ✓（别当成"从来没做过" ✗✓）：
+ *     ① 用户要求 ✓："**参数保存，展示不对**" ✓ + "我希望**按条目式清楚展示各个
+ *        参数的情况**。现在有点混乱" ✓ ⇒ 做了 `renderParamOverview`（`_poEsc` 转义 ✓）
+ *        + 从 `/api/trading/backtest/configs` 取 `param_overview` 渲染 ✓；
+ *     ② 用户要求 ✓："**不要在这里展示参数总览，在回测历史详情中展示**" ✓ ⇒ 迁到
+ *        回测历史详情弹窗 ✓（`loadParamOverviewToDetail` ✓）；
+ *     ③ 用户要求 ✓："**不需要重复展示，请去除**" ✓ ⇒ **本块整体删除** ✗→✓ ——
+ *        因为它与上方「本次回测的参数设置」**内容重叠** ✗：那张是**该次回测的历史值**
+ *        ✓（别处看不到 ✓），而本表是**当前配置** ✗（「回测参数」页随时可看 ✓）
+ *        ⇒ 放在历史详情里既重复 ✗、又容易被误读成"那次回测的参数"✗✓。
+ *
+ *   ⚠️ **三处必须一起删净** ✗✓（只删卡片会留死代码 ✗ —— 与"加仓标的止损控件"同规矩 ✓）：
+ *     ① 详情弹窗里的卡片（`bt-ov-body` / `bt-ov-summary` ✓）；
+ *     ② 本渲染器 + `_poEsc` + 加载器（本块 ✓）；
+ *     ③ 详情加载流程里的调用点 ✓。
+ *   ⚠️ 后端 `/api/trading/backtest/configs` 的 `param_overview` **保留** ✗✓
+ *     （真值仍算 ✓ ⇒ 以后想在别处展示 ⇒ 只需补前端两处 ✓）；
+ *     后端守卫（`utils/backtest_param_overview.py` ✓）与用例照旧 ✓。
+ *   ⚠️ 反向锁 ✓：`test_backtest_param_snapshot_saved.py::TestParamOverviewRemoved` ✓
+ *     （防它哪天又"长"回来 ✗；判定前**剥注释** ✓ —— 否则本说明里点到的那些名字
+ *      会把用例自己**假红** ✗✓）。
+ */
+
+/**
  * 加载回测配置
  */
 async function loadBacktestParams() {
@@ -455,6 +606,10 @@ async function loadBacktestParams() {
         }
         
         const data = await response.json();
+        // ★★【2026-10-10 用户要求 ✓】参数总览**已从本页迁走** ✗→✓ ★★
+        //   用户原话 ✓："不要在这里展示参数总览，在回测历史详情中展示。" ✓
+        //   ⇒ 本页只做**编辑 + 保存** ✓；总览改由 `loadParamOverviewToDetail()` ✓
+        //     在**回测历史详情弹窗**里渲染 ✓（同一份数据 ✓ ⇒ 不会两处不一致 ✗✓）。
         if (data.success && data.data.configs && data.data.configs.length > 0) {
             // 使用最新的配置
             const params = data.data.configs[0];
@@ -462,19 +617,74 @@ async function loadBacktestParams() {
             // 填充表单
             const initialCapitalInput = document.getElementById('params-initial-capital');
             const scoreThresholdInput = document.getElementById('params-score-threshold');
-            const buyAmountInput = document.getElementById('params-buy-amount');
+            // ★【2026-10-09 用户要求 ✓】`buy_amount` 回填也一并移除 ✗✓（控件已删 ✓）
             const maxDailyBuysInput = document.getElementById('params-max-daily-buys');
             const stopLossInput = document.getElementById('params-stop-loss');
             const takeProfitInput = document.getElementById('params-take-profit');
-            const maxHoldDaysInput = document.getElementById('params-max-hold-days');
+            const maxHoldDaysInput = document.getElementById('params-hold-period');
             
             if (initialCapitalInput) initialCapitalInput.value = params.initial_capital || 300000;
             if (scoreThresholdInput) scoreThresholdInput.value = params.score_threshold || 60;
-            if (buyAmountInput) buyAmountInput.value = params.buy_amount || 100000;
             if (maxDailyBuysInput) maxDailyBuysInput.value = params.max_daily_buys || 5;
-            if (stopLossInput) stopLossInput.value = (params.stop_loss || -5) / 100; // 转换为小数
-            if (takeProfitInput) takeProfitInput.value = (params.take_profit || 15) / 100; // 转换为小数
+            // ★ 单位统一为 % ✓（与保存侧**对称** ✓）；止损取**绝对值** ⇒ 控件里恒为正 ✓
+            //   ⚠️ 不用 `|| 默认` 兜底 ✗✓（那会把 `0` 也当空值吞掉 ✗）⇒ 显式判 number ✓
+            if (stopLossInput) {
+                const _sl = params.stop_loss;
+                stopLossInput.value = (typeof _sl === 'number' && Number.isFinite(_sl))
+                    ? Math.abs(_sl) : 6;
+            }
+            if (takeProfitInput) {
+                const _tp = params.take_profit;
+                takeProfitInput.value = (typeof _tp === 'number' && Number.isFinite(_tp))
+                    ? _tp : 30;
+            }
             if (maxHoldDaysInput) maxHoldDaysInput.value = params.hold_period || 10;
+
+            // ★★【2026-10-09 用户要求 ✓】**移动止损「回撤比例」回填** ✗→✓
+            //   ⚠️ 与保存侧是**同一个 id** ✓ 且**同一个单位（%）**✗✓
+            //     （历史踩过"保存/回填 id 不一致 ⇒ 看着没保存"✗）；
+            //   ⚠️ `0` / 缺键**不能**用 `||` 兜底 ✗（会被当成空值 ✗）⇒ 显式判 number ✓。
+            const trailingDrawdownInput = document.getElementById('params-trailing-drawdown-pct');
+            if (trailingDrawdownInput) {
+                const _td = params.trailing_drawdown_pct;
+                trailingDrawdownInput.value =
+                    (typeof _td === 'number' && Number.isFinite(_td)) ? _td : '';
+            }
+
+            // ★★【2026-10-10 用户要求 ✓】**移动止损「ADX 分档」4 键回填** ✗→✓ ★★
+            //   ⚠️ 与保存侧**同一批 id** ✓（历史踩过"存/回填 id 不一致 ⇒ 看着没保存"✗）；
+            //   ⚠️ 缺键 / `null` ⇒ 回填**空** ✓（= "未配置" ⇒ 走默认 `fixed` ✓）——
+            //      **不要**把空值写成 `fixed` ✗，那会把"留空"这个语义抹掉 ✗。
+            //   ⚠️ 变量名与保存侧**刻意不同** ✗✓（防同一作用域重复 `const` ⇒ 整模块语法错 ✗）。
+            const _tsModeSel = document.getElementById('params-trailing-mode');
+            if (_tsModeSel) {
+                const _tsMode = params.trailing_mode;
+                _tsModeSel.value = (typeof _tsMode === 'string') ? _tsMode : '';
+            }
+            // ⚠️ 同样**字面量逐个写** ✗✓（守卫两侧都看 ✓；动态键 `params[_k]` 会被判"没接线"✗）
+            //   ★ 2026-10-12 ✓：两档 ⇒ 只回填 2 个键 ✓（缺键/null ⇒ 回填空 ✓ = 未配置 ✓）。
+            const _tsKWideEl = document.getElementById('params-trailing-adx-k-wide');
+            if (_tsKWideEl) {
+                const _tsV1 = params.trailing_adx_k_wide;
+                _tsKWideEl.value =
+                    (typeof _tsV1 === 'number' && Number.isFinite(_tsV1)) ? _tsV1 : '';
+            }
+            // ★【2026-10-12 ✓】旧 `params-trailing-adx-wide-exit-adx` 回填块**已删** ✗
+            //   （该键已整体删除 ✓）⇒ 换成「保持方向口径」✓：
+            //   ★ **三态回填** ✓：缺键 / `null` ⇒ 回填**空**（= 未配置 ✓）；
+            //     布尔 ⇒ `'true'` / `'false'` ✓（与保存侧**逐字对偶** ✓）。
+            const _tsHoldBullEl = document.getElementById('params-trailing-adx-wide-hold-bull');
+            if (_tsHoldBullEl) {
+                const _tsV2 = params.trailing_adx_wide_hold_bull;
+                _tsHoldBullEl.value = (typeof _tsV2 === 'boolean') ? String(_tsV2) : '';
+            }
+
+            // ★★【2026-10-10 用户要求 ✓】**加仓标的止损（3 键）：回填侧接线已移除** ✗ ★★
+            //   用户原话 ✓："**前端去除加仓标的止损的相关设置，默认为否，不启用**" ✓
+            //   · 控件已删 ✓（`index.html` ✓）⇒ 若仍在此 `getElementById` ✗ ⇒ 恒为 `null` ✗
+            //     ⇒ 留下**死代码** ✓ + 触发 `test_JS引用的控件id必须真实存在` ✗ ✓ ⇒ 一并删净 ✓。
+            //   · 生效状态**不会看不见** ✓：本页顶部「参数总览 → 加仓 / 止损」
+            //     仍会列出这 3 项（会显示"关 · 内置默认"✓）✓。
 
             // 【2026-09-27 新增】模式与开关回填 ✓
             //   ⚠️ `false` 不能用 `||` 兜底 ✗（会被当成空值 ✗）⇒ 用 `=== true/false` 显式判断 ✓
@@ -530,8 +740,14 @@ async function loadBacktestParams() {
                         el.value = (typeof v === 'number' && Number.isFinite(v)) ? v : '';
                     }
                 };
+                // ★【2026-11-12 ✓】复选框回填：未设置（undefined）= 走默认（启用 ✓）
+                const _setChk = (id, v) => {
+                    const el = document.getElementById(id);
+                    if (el) {
+                        el.checked = !(v === false || v === 'false' || v === 0 || v === '0');
+                    }
+                };
                 _setBoolSel('params-enable-stock-adx-filter', params.enable_stock_adx_filter);
-                _setSel('params-adx-entry-mode', params.adx_entry_mode);
                 _setSel('params-adx-dir-mode', params.adx_dir_mode);
                 // ★【2026-09-30】个股放行 MA 条件回填 ✓（`false` 显式判 ✓ 不用 `||` ✗）
                 _setBoolSel('params-adx-entry-require-above-ma',
@@ -561,32 +777,84 @@ async function loadBacktestParams() {
                     _setNum('params-adx-range2-lo', _segs[1] && _segs[1][0]);
                     _setNum('params-adx-range2-hi', _segs[1] && _segs[1][1]);
                 }
-                const _bandsElL = document.getElementById('params-adx-entry-bands');
-                if (_bandsElL) {
-                    const _want = Array.isArray(params.adx_entry_bands)
-                        ? params.adx_entry_bands.map(String) : [];
-                    Array.from(_bandsElL.options).forEach((o) => {
-                        o.selected = _want.includes(o.value);
-                    });
-                }
                 _setSel('params-index-adx-code', params.index_adx_code);
-                _setSel('params-index-adx-dir-mode', params.index_adx_dir_mode);
+                // 大盘方向判定：未存过 ? 显式回填默认 two_day（2 日同向）
+                _setSel('params-index-adx-dir-mode',
+                    params.index_adx_dir_mode || 'two_day');
                 _setBoolSel('params-enable-index-position-cap', params.enable_index_position_cap);
+                // ★★【2026-11-12 用户要求 ✓】v2.2 每档独立配置回填 ✓
+                // 规则1/2 回填
                 _setNum('params-index-cap-high-adx', params.index_cap_high_adx);
+                _setNum('params-index-cap-high-adx-upper',
+                    params.index_cap_high_adx_upper);
                 _setNum('params-index-cap-high-ratio', params.index_cap_high_ratio);
+                _setNum('params-index-cap-high-min-days', params.index_cap_high_min_days);
                 _setNum('params-index-cap-low-adx', params.index_cap_low_adx);
                 _setNum('params-index-cap-low-ratio', params.index_cap_low_ratio);
-                _setNum('params-index-cap-other-ratio', params.index_cap_other_ratio);
-                // ★【2026-09-30】规则2 附加条件回填 ✓（`false` 显式判 ✓ 不用 `||` ✗）；
-                //   yaml 里没写（= 默认开启 ✓）⇒ 后端**不返回该键** ⇒ 回落空值 ✓
+                _setNum('params-index-cap-low-min-days', params.index_cap_low_min_days);
                 _setBoolSel('params-index-cap-low-require-above-ma',
                     params.index_cap_low_require_above_ma);
+                _setNum('params-index-cap-ret60-floor', params.index_cap_ret60_floor);
+                _setNum('params-index-cap-ret60-ma-period',
+                    params.index_cap_ret60_ma_period);
+                _setNum('params-index-cap-v22-r5-min', params.index_cap_v22_r5_min);
+                _setNum('params-index-cap-v22-r5-max', params.index_cap_v22_r5_max);
+                _setSel('params-index-cap-v22-r5-dir', params.index_cap_v22_r5_dir);
+                _setSel('params-index-cap-v22-r5-ma', params.index_cap_v22_r5_ma);
+                _setNum('params-index-cap-v22-r5-ratio', params.index_cap_v22_r5_ratio);
+                _setSel('params-index-cap-v22-r5-pos',
+                    params.index_cap_v22_r5_pos || 'below_ma60');
+                _setNum('params-index-cap-v22-other-ratio',
+                    params.index_cap_v22_other_ratio);
+                // ★【2026-11-12 ✓】三条规则逐条开关回填（false 显式判 ✓ 不用 `||` ✗）
+                _setChk('params-index-cap-rule1-enabled', params.index_cap_rule1_enabled);
+                _setChk('params-index-cap-rule2-enabled', params.index_cap_rule2_enabled);
+                _setChk('params-index-cap-rule3-enabled', params.index_cap_rule3_enabled);
+                // ★★【2026-11-12 用户要求 ✓】**默认值直接填进输入框（可改）** ✗→✓
+                //   用户原话 ✓："不要在标签上把值写死（标签仅展示 r1-r5），
+                //     而应该在下方输入框作为默认值填入，允许修改" ✓
+                //   ⇒ 标签只留 r1~r5 ✓；yaml 里没存过的字段 ⇒ 这里用**代码默认值**预填 ✓，
+                //     用户直接改完保存即可 ✓（留空仍等于"用默认"✓，两者结果一致 ✓）。
+                (() => {
+                    const _V22_DEF = {
+                        r1: { min: 25, max: 35, dir: 'both_up', ma: 'none', ratio: 1.0 },
+                        r2: { min: 35, max: 45, dir: 'both_up', ma: 'none', ratio: 0.5 },
+                        r3: { min: 45, max: '', dir: 'both_up', ma: 'none', ratio: 0.3 },
+                        r4: { min: '', max: 25, dir: 'both_up', ma: 'above_ma', ratio: 0.3 },
+                        r5: { min: 25, max: '', dir: 'adx_down_index_up', ma: 'none', ratio: 0.5 },
+                    };
+                    const _fillIfEmpty = (id, v) => {
+                        const el = document.getElementById(id);
+                        if (el && el.value === '' && v !== '' && v !== null && v !== undefined) {
+                            el.value = String(v);
+                        }
+                    };
+                    Object.keys(_V22_DEF).forEach((t) => {
+                        const d = _V22_DEF[t];
+                        _fillIfEmpty(`params-index-cap-v22-${t}-min`, d.min);
+                        _fillIfEmpty(`params-index-cap-v22-${t}-max`, d.max);
+                        _fillIfEmpty(`params-index-cap-v22-${t}-dir`, d.dir);
+                        _fillIfEmpty(`params-index-cap-v22-${t}-ma`, d.ma);
+                        _fillIfEmpty(`params-index-cap-v22-${t}-ratio`, d.ratio);
+                    });
+                    _fillIfEmpty('params-index-cap-v22-other-ratio', 0);
+                    _fillIfEmpty('params-index-cap-ma-period', 20);
+                })();
                 _setNum('params-index-cap-ma-period', params.index_cap_ma_period);
-                // ★【2026-10-05】板块回退三键回填 ✓（`false` 显式判 ✓ 不用 `||` ✗）
-                _setBoolSel('params-index-cap-board-fallback',
-                    params.index_cap_board_fallback);
-                _setSel('params-index-cap-star-code', params.index_cap_star_code);
-                _setSel('params-index-cap-chinext-code', params.index_cap_chinext_code);
+                // ★【2026-11-12 ✓】板块回退已删 ⇒ 三个键不再回填 ✗✓
+                // ★★【2026-10-10 用户要求 ✓】三条拥挤度应用阈值回填 ✓
+                //   （yaml 里没写 = 走代码默认 90/96/99 ✓ ⇒ 后端**不返回该键** ⇒ 回落空值 ✓；
+                //     ⚠️ ★ `0` 必须**原样回显** ✗✓（= 关闭 ✓）—— `_setNum` 判空用 `== null` ✓
+                //     ⇒ `0` 不会被吞 ✓；改完刷新若看到空 ✗ ⇒ 说明它没真正写进 yaml ✓）
+                _setNum('params-board-crowding-stop-buy-pct',
+                    params.board_crowding_stop_buy_pct);
+                _setNum('params-board-crowding-sell-pct',
+                    params.board_crowding_sell_pct);
+                // ★【2026-10-08 REQ-2026-008】池排序回填 ✓（白名单判 ⇒ 认不出值就回落"未设置"✓）
+                //   ⚠️ 与保存侧是**同一个 id** ✓（历史踩过"保存/回填 id 不一致 ⇒ 看着没保存"✗）
+                _setSel('params-pool-order',
+                    ['added_asc', 'added_desc', 'mid_score'].includes(params.pool_order)
+                        ? params.pool_order : '');
             }
         }
     } catch (error) {
@@ -641,8 +909,10 @@ async function runBacktest() {
             score_threshold: 60,
             buy_amount: 100000,
             max_daily_buys: 8,
-            stop_loss: 0.05,
-            take_profit: 0.15,
+            // ★【2026-10-09 单位统一 ✓】默认值也用**百分数** ✗✓
+            //   （原 `0.05 / 0.15` 是"小数"写法 ✗ ⇒ 会与 yaml 的百分数**混用** ✗）
+            stop_loss: -6,
+            take_profit: 30,
             max_hold_days: 10,
             enable_friday_buy_ban: 1,
             enable_dynamic_stop_loss: 1
@@ -660,8 +930,11 @@ async function runBacktest() {
                         score_threshold: config.score_threshold || 60,
                         buy_amount: config.buy_amount || 100000,
                         max_daily_buys: config.max_daily_buys || 5,
-                        stop_loss: (config.stop_loss || -5) / 100, // 转换为小数
-                        take_profit: (config.take_profit || 15) / 100, // 转换为小数
+                        // ★【2026-10-09 单位统一 ✓】直接沿用**百分数** ✗✓
+                        //   （原为"÷100 转小数、下面再 ×100 转回"✗ ⇒ 两次换算是纯噪声 ✗，
+                        //     且与批量回测页口径不一致 ✗）
+                        stop_loss: config.stop_loss || -6,
+                        take_profit: config.take_profit || 30,
                         max_hold_days: config.hold_period || 10,
                         enable_friday_buy_ban: config.enable_friday_buy_ban !== 0 ? 1 : 0,
                         enable_dynamic_stop_loss: config.enable_dynamic_stop_loss !== 0 ? 1 : 0
@@ -699,8 +972,9 @@ async function runBacktest() {
             support_level_method: supportLevelMethod,
             timing_strategy: timingStrategy,
             timing_params: backtestConfig.timing_params,
-            stop_loss: savedParams.stop_loss * 100, // 转换为百分比
-            take_profit: savedParams.take_profit * 100, // 转换为百分比
+            // ★ 与上面**对称** ✓（`savedParams` 里已是百分数 ✓ ⇒ 直接传 ✓）
+            stop_loss: savedParams.stop_loss,
+            take_profit: savedParams.take_profit,
             max_hold_days: savedParams.max_hold_days,
             // 新增：周五禁买和动态止损
             enable_friday_buy_ban: savedParams.enable_friday_buy_ban !== undefined ? savedParams.enable_friday_buy_ban : 1,
@@ -1198,6 +1472,11 @@ async function loadBacktestResultInModal(resultId) {
             
             // 加载交易记录
             loadBacktestTradesInModal(resultId);
+
+            // ★【2026-10-10 用户要求 ✓】**原先此处会异步加载「参数总览（当前生效值）」卡** ✗
+            //   用户原话 ✓："**不需要重复展示，请去除**" ✓
+            //   ⇒ 卡片 + 加载器 + 调用点**一并删净** ✗✓（只删卡会留死代码 ✗）；
+            //     该次回测的参数看上方「本次回测的参数设置」✓（那是历史值 ✓，别处看不到 ✓）。
         } else {
             throw new Error(data.message || '加载回测结果失败');
         }
@@ -1343,6 +1622,24 @@ function displayBacktestResultInModal(result) {
                     })().replace(/&/g, '&amp;').replace(/</g, '&lt;')}</pre>
                 </div>
             </div>` : ''}
+
+            <!-- ★★【2026-10-10 用户要求 ✓】「参数总览（当前生效值 · 来源）」**整块移除** ✗→✓ ★★
+                 用户原话 ✓："**不需要重复展示，请去除**" ✓（截图 = 本详情里该卡 ✓）。
+                 为什么是**这张**该走 ✗✓：它与上方「本次回测的参数设置」**内容重叠** ✗ ——
+                   那张是**该次回测的历史值** ✓（别处看不到 ✓，是这张的唯一价值 ✓）；
+                   本卡是**当前配置** ✗ ⇒ 在「回测参数」页随时能看 ✓ ⇒ 放在历史详情里
+                   既是重复 ✗、又容易误读成"那次回测的参数"✗✓（本卡原文案已自认这点 ✓）。
+                 ⚠️ 连带**删净** ✗✓：渲染器 renderParamOverview / _poEsc、
+                   加载器 loadParamOverviewToDetail、以及本处的调用点 ✓
+                   （只删卡片会留下死代码 ✗ —— 与"加仓标的止损控件"那次同规矩 ✓）。
+                 ⚠️ 后端 /api/trading/backtest/configs 的 param_overview **保留** ✗✓
+                   （真值仍算 ✓ ⇒ 以后想换个地方展示 ⇒ 只需补前端 ✓）；
+                   ⚠️⚠️ 本注释在**模板串内** ✗✓ ⇒ **一律不得出现反引号** ✗✗
+                     （会提前结束模板串 ⇒ 整模块语法错误 ⇒ 页面报「加载模块失败」✗✓；
+                       2026-10-10 我刚踩过一次 ✓，当场被守卫抓住 ✓）；
+                   后端守卫照旧有效 ✓（utils/backtest_param_overview.py 未动 ✓）。
+                 反向锁 ✓：test_backtest_param_snapshot_saved.py
+                   ::TestParamOverviewRemoved ✓（防它哪天又"长"回来 ✗）。 -->
 
             ${result.router_config ? `
             <!-- 选股/择时条件（各档位配置）——自适应回测保存时持久化 -->

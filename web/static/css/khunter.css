@@ -732,6 +732,74 @@
     height: 200px;
 }
 
+/* ★★【2026-10-10 用户要求 ✓】**板块拥挤度卡：徽章「不换行」+ 两行对齐** ✗→✓ ★★
+   用户原话 ✓："**排版不对，偏冷不要换行**" ✓。
+
+   根因 ✗✓：本卡原先**复用温度卡的类** ✗，而温度卡的 flex 规则被**限定在 `.temp-stat-card`** ✓
+     ⇒ 本卡（普通 `.stat-card` ✓）的行内**没有 flex** ✗ ⇒ 徽章（`19% · 偏冷` ✓）被块级 `h3`
+     挤到**下一行** ✗；两行宽窄不同 ⇒ **两行观感不一致** ✗（实测截图 ✓）。
+
+   口径 ✓（本卡**自己一套** ✗✓，**不碰温度卡** ✓）：
+     · `.crowd-row` = **数值 + 徽章** 同一行 ✓，`flex` + **`nowrap`** ✓；
+     · `.temp-badge` ⇒ ★ **`white-space: nowrap`** ✓（用户明确：偏冷**不要换行** ✓）；
+     · 数值字号**调小**（22px ✓）—— 本卡是**两行**（温度卡只有一行 ✓）；
+     · 图标**顶部对齐** ✓（原先在两行中间"悬空" ✗）；
+     · 元信息（板块 · 日期 · 样本）小字 + 紧凑行高 ✓（放不下自然折行 ✓，不挤压数值行 ✓）。
+   ⚠️ 选择器**一律带 `.crowd-stat-card` 前缀** ✗✓ ⇒ 温度卡 / 其它 `.stat-card` **零影响** ✓。 */
+.crowd-stat-card {
+    align-items: flex-start;
+}
+
+.crowd-stat-card .stat-icon {
+    font-size: 22px;
+    line-height: 1.2;
+    margin-top: 1px;
+}
+
+.crowd-stat-card .stat-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+}
+
+.crowd-stat-card .stat-info .crowd-row {
+    display: flex;
+    flex-direction: row;
+    align-items: baseline;          /* ★ 数值与徽章**基线对齐**（比 center 更稳 ✓） */
+    gap: 8px;
+    flex-wrap: nowrap;              /* ★ 行内**绝不换行** ✓ */
+    margin-top: 6px;
+}
+
+.crowd-stat-card .stat-info .crowd-row:first-child {
+    margin-top: 0;
+}
+
+.crowd-stat-card .stat-info .temp-display {
+    font-size: 22px;
+    line-height: 1.15;
+    white-space: nowrap;            /* ★ 数值本身也不许折 ✓ */
+}
+
+.crowd-stat-card .stat-info .temp-badge {
+    flex: 0 0 auto;                 /* ★ 徽章不被压缩 ✓ */
+    white-space: nowrap;            /* ★★ 用户要求：偏冷**不要换行** ✓ */
+    margin-top: 0;
+    padding: 1px 6px;
+    font-size: 10px;
+    line-height: 1.6;
+}
+
+.crowd-stat-card .stat-info .temp-action {
+    display: block;
+    font-size: 11px;
+    line-height: 1.35;
+    color: #6b7280;
+    margin-top: 1px;
+}
+
 /* 统计卡片增强样式 */
 .risk-stat-card, .temp-stat-card {
     position: relative;

@@ -9,12 +9,19 @@
         （跌破 n_exit 日下线 / exit_atr 倍 ATR 止损）；出现即视为该轮已结束，**直接跳过**。
 
   今日判据 = 海龟「加仓条件」（不要求今日突破新高）：
-    A1 盈利门槛（**2026-09-23 口径修正** ✓ 按实际盈利判定 ✓）：
-        信号日收盘价 ≥ **基准价** × (1 + add_profit_min)，基准价按场景取：
+    A1 盈利门槛（**2026-09-23 口径修正** ✓ 按实际盈利判定 ✓；
+       ★★ **2026-10-09 起按"有无持仓"分开口径** ✗→✓ ★★）：
+        信号日收盘价 ≥ **基准价** × (1 + 门槛)，基准价与门槛**都按场景取** ✓：
           · **已有持仓（加仓）** → **实际持仓均价** `position['buy_price']` ✓
             （回测=引擎持仓均价；实盘=PTrade 同步成本价；两端口径一致 ✓）
-          · **空仓（第二买点首仓）** → 第一买点**成交价** = 第一买点信号日的
+            ⇒ 门槛 = **盈利窗口 `[add_profit_min, add_profit_max]` = [2%, 50%]** ✓（含端点 ✓）
+          · **空仓（第二买点首仓 = 「买入点」）** → 第一买点**成交价** = 第一买点信号日的
             **次一交易日开盘价**（T+1 开盘，与回测成交口径一致 ✓，原口径不变 ✓）
+            ⇒ 门槛 = **只有下限 `entry_profit_min` = 2%** ✓、**不设上界** ✓
+        ⚠️ 用户原话 ✓（2026-10-09）："**海龟plus的买入点**和之前保持一致，**2%即可**" ✓
+          ⇒ 「**买入点 只有下限 2%（无上界）**」✓ 与「**加仓 窗口 2%~50%**」✓
+            **是两套口径** ✗✓（**刻意拆开** ✓；旧实现里两者共用同一个 `add_profit_min` ✗
+            ⇒ 本次分开 ✓）。⚠️ 两者**数值当前都是 2%** ✗✓，但语义不同 ⇒ **不可合并** ✗。
         修正原因：旧实现**恒用**第一买点成交价 ✗ → 已有持仓时，即使**持仓浮亏**
         也会因"股价较第一买点涨了 2%"而放行 ✗（实测 002185：持仓成本 18.5027 → 浮亏
         -0.72%，却因基准 16.68 被算成 +10.13% 而生成加仓委托 ✗）。
@@ -35,7 +42,7 @@ from typing import Dict, Optional, Tuple
 
 import pandas as pd
 
-from trading.timing_strategies import TimingResult
+from trading.timing_strategies import (DEFAULT_ENTRY_PROFIT_MIN, TimingResult)
 from trading.turtle_strategy import TurtleStrategy
 
 
@@ -57,9 +64,18 @@ class TurtlePlusStrategy(TurtleStrategy):
         super().__init__(config)
         # 前溯窗口（交易日数量）
         self.lookback_days = int(self.config.get('lookback_days', 5))
-        # 【2026-09-23】加仓上限（max_additions）与盈利门槛（add_profit_min）改由
-        #   **父类统一解析** ✓（同一实现、同一默认值 4 / 0.02 ✓），
+        # 【2026-09-23】加仓上限（max_additions）与盈利窗口（add_profit_min/max）改由
+        #   **父类统一解析** ✓（同一实现、同一缺省口径 4 次 / **2%~50%** ✓），
         #   避免父子各写一份、日后再次漂移 ✗（父类 __init__ 已设置这两个属性 ✓）
+        #
+        # ★★【2026-10-09 用户要求 ✓】**「买入点」（空仓第二买点首仓）的盈利门槛** ✗→✓ ★★
+        #   用户原话 ✓："**海龟plus的买入点**和之前保持一致，**2%即可**" ✓
+        #   ⇒ **只有下限 2%** ✓、**不设上界** ✓（= **旧口径** ✓，与加仓窗口**分开** ✗✓）
+        #   ⚠️ 仅本策略有该口径 ✗（海龟 / 低位海龟 的买入点是通道突破 ✓，父类该属性恒为 None ✓）
+        #   ★ 与「加仓窗口 2%~50%」**是两套口径** ✓ —— 判定分支见
+        #     `_check_add_entry(..., is_add=…)` ✓；面板项见 `strategy_params.yaml` ✓。
+        self.entry_profit_min = self._to_float(
+            self.config.get('entry_profit_min'), DEFAULT_ENTRY_PROFIT_MIN)
         # 口径开关
         self.require_no_sell_between = bool(
             self.config.get('require_no_sell_between', True))
@@ -208,11 +224,33 @@ class TurtlePlusStrategy(TurtleStrategy):
         except (TypeError, ValueError):
             return 0.0, '第一买点成交价'
 
+    def entry_profit_ok(self, profit_ratio: float) -> Tuple[bool, str]:
+        """★【2026-10-09 用户要求 ✓】**「买入点」盈利门槛判定** ✓（**只有下限** ✓）
+
+        用户原话 ✓："**海龟plus的买入点**和之前保持一致，**2%即可**" ✓
+        ⇒ `profit_ratio >= entry_profit_min`（缺省 **2%** ✓）、**不设上界** ✓（= 旧口径 ✓）。
+
+        ⚠️ 与父类 `add_profit_ok()`（**加仓窗口** `[2%, 50%]` ✓）**刻意分开** ✗✓：
+          两者现在是**两套口径** ✓ ——「**买入点 只有下限 2%**」vs「**加仓 2%~50%**」✓。
+
+        Returns:
+            `(是否放行, 不放行的人话原因)` ✓（原因为 `''` 表示放行 ✓）
+        """
+        try:
+            p = float(profit_ratio)
+        except (TypeError, ValueError):
+            return False, '盈利比例不可用'
+        if p < self.entry_profit_min:
+            return False, (f'盈利 {p * 100:.2f}% < **买入点门槛** '
+                           f'{self.entry_profit_min * 100:.2f}% ✗')
+        return True, ''
+
     def _check_add_entry(self, df: pd.DataFrame, signal_bar: pd.Series,
                          signal_idx: int, base_price: float,
                          last_add_price: float,
                          add_ref_price: Optional[float] = None,
-                         add_ref_label: Optional[str] = None) -> Tuple[bool, str]:
+                         add_ref_label: Optional[str] = None,
+                         is_add: bool = True) -> Tuple[bool, str]:
         """今日判据 = 海龟「加仓条件」（不要求突破新高）
 
         Args:
@@ -242,9 +280,19 @@ class TurtlePlusStrategy(TurtleStrategy):
         if ref_price <= 0:
             return False, f'{ref_label}异常'
         profit_ratio = (close - ref_price) / ref_price
-        if profit_ratio < self.add_profit_min:
-            return False, (f'较{ref_label} {ref_price:.2f} 仅 '
-                           f'{profit_ratio * 100:.2f}% < {self.add_profit_min * 100:.2f}%')
+        # ★★【2026-10-09 用户要求 ✓】**两条路分开口径** ✗→✓ ★★
+        #   ① `is_add=True`（**有持仓 ⇒ 加仓** ✓）⇒ **盈利窗口 `[2%, 50%]`** ✓
+        #      —— 复用父类 `add_profit_ok()` ✓（与海龟**同一实现** ✓，
+        #      刻意不各写一份 ✗：本项目历史上"父子口径漂移"✗ 就是这么来的 ✓）；
+        #      含端点 ✓；`profit > 50%` ⇒ **不加仓** ✗（★ 新增：**不追高** ✓）。
+        #   ② `is_add=False`（**空仓 ⇒ 第二买点首仓 = 「买入点」** ✓）
+        #      ⇒ **只有下限 2%** ✓、**不设上界** ✓（= 旧口径 ✓ —— `entry_profit_ok()` ✓）。
+        #   ⚠️ 用户 2026-10-09 原话 ✓："**海龟plus的买入点**和之前保持一致，**2%即可**" ✓
+        #     ⇒ 这是**两套口径** ✗✓（旧实现共用同一个 `add_profit_min` ✗ ⇒ 本次**刻意拆开** ✓）。
+        _prof_ok, _prof_why = (self.add_profit_ok(profit_ratio) if is_add
+                               else self.entry_profit_ok(profit_ratio))
+        if not _prof_ok:
+            return False, f'较{ref_label} {ref_price:.2f} {_prof_why}'
         # A2 ATR 间隔（require_add_atr 开启时）
         if self.require_add_atr:
             atr = signal_bar['atr']
@@ -330,7 +378,10 @@ class TurtlePlusStrategy(TurtleStrategy):
                 add_ref_price, add_ref_label = self._resolve_add_reference(position, base_price)
                 ok, why = self._check_add_entry(
                     df, signal_bar, signal_idx, base_price, last_add_price,
-                    add_ref_price=add_ref_price, add_ref_label=add_ref_label)
+                    add_ref_price=add_ref_price, add_ref_label=add_ref_label,
+                    # ★【2026-10-09 ✓】**两条路分开口径** ✗✓：
+                    #   有持仓 ⇒ **加仓窗口 2%~50%** ✓；空仓 ⇒ **买入点 只有下限 2%** ✓
+                    is_add=bool(position))
                 add_count = (position or {}).get('add_count', 0) or 0
                 if not ok:
                     result.indicators['skip_reason'] = f'今日不满足加仓条件：{why}'

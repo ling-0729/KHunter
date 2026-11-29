@@ -6,7 +6,10 @@
     <title>形态猎手-KHunter</title>
     <link rel="icon" type="image/svg+xml" href="/static/images/favicon.svg">
     <link rel="stylesheet" href="/static/css/style.css">
-    <link rel="stylesheet" href="/static/css/khunter.css">
+    <!-- ★【2026-10-10 ✓】CSS 也挂版本号 ✗→✓：否则**改了 CSS 浏览器仍吃旧缓存** ✗
+         （用户看到的就是"**改了没生效**"✗✓ —— 与 JS 那个坑同源 ✓）。
+         ⚠️ 与 JS **共用同一个号** ✓（全站一处 bump ✓，见 `test_frontend_asset_version.py` ✓）。 -->
+    <link rel="stylesheet" href="/static/css/khunter.css?v=57">
     <!-- 【2026-09-20】Chart.js 改为本地内置（原为 CDN 引入：CDN 不可达时前端会报
          "Chart is not defined"，回测详情/仪表盘图表全部失效） -->
     <script src="/static/js/lib/chart.umd.min.js"></script>
@@ -337,7 +340,12 @@
                 <li class="nav-item" data-page="backtest-history">
                     <span class="icon">📜</span> 回测历史
                 </li>
-                <li class="nav-item" data-page="regime-backtest">
+                <!-- ★【2026-11-12 用户要求 ✓】**自适应回测菜单暂时隐藏** ✗✓
+                     用户原话 ✓："自适应回测建议暂时不处理，同时隐藏菜单" ✓
+                     ⇒ 入口**display:none** ✓（**删代码会丢功能** ✗）；
+                     页面与后端接口**原样保留** ✓（直接改 URL / 以后恢复入口即可用 ✓）；
+                     ⚠️ 恢复 ⇒ 去掉本行 style 即可 ✓。 -->
+                <li class="nav-item" data-page="regime-backtest" style="display:none;">
                     <span class="icon">🧭</span> 自适应回测
                 </li>
                 
@@ -412,15 +420,44 @@
                                 <p>策略数量</p>
                             </div>
                         </div>
-                        <!-- 风控指标卡片 -->
-                        <div class="stat-card risk-stat-card" onclick="openRiskModal()">
-                            <div class="stat-icon">🛡️</div>
-                            <div class="stat-info">
-                                <h3 id="stat-var" class="var-display">-</h3>
-                                <span id="stat-risk-level" class="risk-badge">-</span>
-                            </div>
-                            <div class="stat-arrow">→</div>
-                        </div>
+                        <!-- ★★【2026-10-10 用户要求 ✓】**板块拥挤度**卡片（**替换原「风控 VaR」卡**）★★
+                             用户原话 ✓："请帮我每天计算**科创板和创业板**相对**全a**指数的拥挤度，
+                               在数据库持久化，并在首页展示，**替换现在首页的 var 指标**" ✓
+                             口径 ✓：拥挤度 = 板块指数20日涨幅 − 全A(000985.CSI)20日涨幅，单位**百分点 pp** ✓；
+                               分位 = 该值在【**T 之前** 500 个交易日】里的**平均秩**分位（0~100 ✓，**无前视** ✓）。
+                             数据 ✓：`market_index_adx` 表**就地新增的 4 列** ✓（用户口径 ✓
+                               "不应该新建表，应该在 market_index_adx 上增加字段即可" ✓），
+                               由日更【第13步】写入 ✓；接口 `/api/sector-crowding/latest` ✓。
+                             ⚠️ 原「VaR」卡的**后端与弹窗都还在** ✓（`/api/risk/status` ✓ / `openRiskModal()` ✓）
+                               —— 只是**首页不再放它** ✗；要恢复 ⇒ 把本块换回上面那段即可 ✓（可逆 ✓）。
+                             ★★【2026-10-10 用户反馈 ✓】**排版修复** ✗→✓ ★★
+                              用户原话 ✓："**排版不对，偏冷不要换行**" ✓。
+                              根因 ✗✓：本卡原先**复用温度卡的类** ✗，但温度卡的 flex 规则被
+                                **限定在 `.temp-stat-card`** 内 ✗（见 `khunter.css` ✓）
+                                ⇒ 本卡（普通 `.stat-card` ✓）的行内**没有 flex** ✗
+                                ⇒ 徽章（`19% · 偏冷`✓）被块级 `h3` 挤到**下一行**✗；
+                                且两行宽窄不同 ⇒ **两行观感不一致** ✗（实测截图 ✓）。
+                              ⇒ 改为**本卡自己一套**（`.crowd-stat-card` / `.crowd-row` ✓，
+                                CSS 见 `khunter.css` 末尾 ✓）：行内 `flex + nowrap` ✓，
+                                **徽章 `white-space: nowrap`** ✓（用户明确 ✓），图标改顶部对齐 ✓。
+                              ⚠️ `temp-display / temp-badge / temp-action` **仍保留** ✗✓ ——
+                                `dashboard_stats.js` 在渲染时会**重设**这三个类名 ✗ ⇒ 不能只改模板 ✗✓。 -->
+                             <div class="stat-card crowd-stat-card"
+                              title="拥挤度 = 板块指数20日涨幅 − 全A20日涨幅（pp）；分位 = 该值在 T 之前 500 个交易日里的分位（无前视）">
+                             <div class="stat-icon">🔥</div>
+                             <div class="stat-info">
+                                 <div class="crowd-row">
+                                     <h3 id="stat-crowding-star" class="temp-display">-</h3>
+                                     <span id="stat-crowding-star-badge" class="temp-badge">-</span>
+                                 </div>
+                                 <div id="stat-crowding-star-sub" class="temp-action">科创板（相对全A）</div>
+                                 <div class="crowd-row">
+                                     <h3 id="stat-crowding-chinext" class="temp-display">-</h3>
+                                     <span id="stat-crowding-chinext-badge" class="temp-badge">-</span>
+                                 </div>
+                                 <div id="stat-crowding-chinext-sub" class="temp-action">创业板（相对全A）</div>
+                             </div>
+                             </div>
                         <!-- 市场温度卡片 -->
                         <div class="stat-card temp-stat-card" onclick="openTemperatureModal()">
                             <div class="stat-icon">🌡️</div>
@@ -920,6 +957,15 @@
 
                 <!-- 回测配置页面 -->
                 <div id="backtest-params-page" class="page">
+                    <!-- ★★【2026-10-10 用户要求 ✓】参数总览**已从本页迁走** ✗→✓ ★★
+                         用户原话 ✓："**不要在这里展示参数总览，在回测历史详情中展示。**" ✓
+                         ⇒ 原先本页顶部那块「参数总览（生效值 · 来源）」**整块删除** ✗✓，
+                           改在**回测历史详情弹窗**里展示 ✓（见 `backtest.js` 的
+                           `displayBacktestResultInModal` ✓ + `loadParamOverviewToDetail` ✓）。
+                         ⚠️ 本页**仍保留可编辑控件** ✓（改了记得点下方「保存配置」✓）；
+                         ⚠️ 原「生效值 · 来源」的**只读语义**一并搬到详情 ✓，
+                           并且会**明确标注**"是当前值、不是那一次回测的历史值"✗✓。 -->
+
                     <div class="card">
                         <div class="card-body">
                             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:16px; margin-bottom:24px;">
@@ -931,25 +977,132 @@
                                     <label for="params-score-threshold" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">评分阈值</label>
                                     <input type="number" id="params-score-threshold" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="1" value="60" aria-label="评分阈值">
                                 </div>
-                                <div>
-                                    <label for="params-buy-amount" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">买入金额</label>
-                                    <input type="number" id="params-buy-amount" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1000" step="1000" value="100000" aria-label="买入金额">
-                                </div>
+                                <!-- ★★【2026-10-09 用户要求 ✓】**「买入金额」已从前端移除** ✗→✓
+                                     用户原话 ✓："**买入金额 这个参数是没有使用的，应该从前端去除**" ✓
+                                     ★ 取证 ✓（全仓搜索 ✓）：回测配置键 `buy_amount` **没有任何行为判定** ✗
+                                       —— 消费方只有 ① 日志快照 ✓ ② 存库 ✓ ③ 读库传参 ✓ ④ Excel 导出 ✓；
+                                       策略侧用的是**另一个概念** `self.base_position_amount` ✗，
+                                       持仓记录里的 `buy_amount` 是**每笔实际买入金额** ✗（同名不同义 ✓）。
+                                     ⚠️ 白名单**仍保留**该键 ✗✓（⇒ yaml 值照旧可读 ✓、
+                                       DB 镜像不断 ✓ = **零连带影响** ✗✓）；
+                                       并由 `test_backtest_config_store.TestAllKeysHaveFrontendWiring`
+                                       的 `FRONTEND_HIDDEN` ✓ **反向锁**住"不许再被加回来" ✓ -->
                                 <div>
                                     <label for="params-max-daily-buys" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">每日最大买入数</label>
                                     <input type="number" id="params-max-daily-buys" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="20" step="1" value="5" aria-label="每日最大买入数">
                                 </div>
                                 <div>
-                                    <label for="params-stop-loss" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">止损比例</label>
-                                    <input type="number" id="params-stop-loss" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.01" max="0.5" step="0.01" value="0.05" aria-label="止损比例">
+                                    <!-- ★★【2026-10-09 用户要求 ✓】**单位统一为「%」** ✗→✓（原为**小数**写法 ✗）
+                                         · 原先填 `0.05` ✗ ⇒ yaml 存 `-6` ✗ ⇒ 两侧来回换算 ⇒
+                                           实测：`-6` 被回填成 `-0.06` ✗ 与 `min="0.01"` ✗ **自相矛盾** ✓；
+                                         · 现统一为「**直接填百分数**」✓ —— 与 yaml ✓ / 数据库 ✓ /
+                                           日志 ✓ / **批量回测页**（`backtest-batch.js:1343` ✓）同口径 ✓；
+                                         · ⚠️ **填正数** ✗✓（程序内部按**负**数存 ⇒ 无需你输入负号 ✓）。 -->
+                                    <label for="params-stop-loss" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">止损比例（%）</label>
+                                    <input type="number" id="params-stop-loss" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" value="6" aria-label="止损比例（%）">
                                 </div>
                                 <div>
-                                    <label for="params-take-profit" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">止盈比例</label>
-                                    <input type="number" id="params-take-profit" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.01" max="1" step="0.01" value="0.15" aria-label="止盈比例">
+                                    <!-- ★★【2026-10-09 用户要求 ✓】**单位统一为「%」** ✗→✓（同上一格 ✓）
+                                         · 原先填 `0.15` ✗ ⇒ yaml 存 `30`✗ ⇒ 来回换算易错 ✓；
+                                         · 现统一为「**直接填百分数**」✓（与止损 / 移动止损回撤比例一致 ✓）。 -->
+                                    <label for="params-take-profit" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">止盈比例（%）</label>
+                                    <input type="number" id="params-take-profit" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="500" step="1" value="30" aria-label="止盈比例（%）">
+                                </div>
+                                <!-- ★★【2026-10-09 用户要求 ✓】**移动止损「回撤比例」做成参数（前端可设）** ✗→✓
+                                     用户原话 ✓："**将移动止损的比例做成参数，可以在前端设置**" ✓
+                                     · 含义 ✓：移动止损位 = **持仓期最高价 × (1 − 本比例)** ✓
+                                       （⚠️ 仅当最高价收益率 ≥ 触发阈值（代码内 5%）时才启用 ✓，
+                                        否则退回**固定止损** = 买入价 × (1 + 止损比例) ✓）
+                                     · 取值链 ✓（**回测与实盘同一份** ✓）：写进
+                                       `config/backtest_engine_config.yaml` 的 `backtest:` 节 ✓
+                                       ⇒ 回测 `merge_backtest_defaults` 并入 ✓、
+                                         实盘 `strategy_runner._get_backtest_config()` 读出 ✓
+                                     ⚠️ 放**主区** ✗✓（与止损/止盈并列 ✓）—— **不放**
+                                       「高级参数」折叠卡 ✗，否则默认收起 ⇒ 用户"看不到"✗
+                                       （`pool_order` 已踩过同一坑 ✓）
+                                     ⚠️ 控件 id 约定 ✓ = `params-` + 键名（`_`→`-` ✓）
+                                       ⇒ `trailing_drawdown_pct` → `params-trailing-drawdown-pct` ✓
+                                     ⚠️ **单位是 %**（填 `8` = 8%）✗✓ —— 与「止损比例」的小数写法
+                                       不同（那两个是 `0.05` 形态 ✓）；留空 = 走默认 **8** ✓ -->
+                                <div>
+                                    <label for="params-trailing-drawdown-pct" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">移动止损回撤比例</label>
+                                    <input type="number" id="params-trailing-drawdown-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=默认 8" aria-label="移动止损回撤比例（%）">
+                                </div>
+                                <!-- ★★【2026-10-10 用户要求 ✓】**移动止损「ADX 分档」** ✗→✓ ★★
+                                     用户原话 ✓："**建议先简化，只根据 adx 分档**" ✓
+                                     · `trailing_mode` ✓：`fixed`（**默认** ✓ = 现状 ✓）
+                                       / `adx_scaled`（按大盘 ADX 三态缩放回撤比例 ✓）；
+                                     · **两档** ✓（2026-10-12 用户要求 ✓："**现有三档，建议简化为 2 档，
+                                       中间设置缓冲带**" ✓ ＋ "**基础移动止损和放宽移动止损，分两种档**" ✓）：
+                                       【基础】= 回撤比例 × **1.0**（= 现状 ✓，**无控件** ✓）
+                                       【放宽】= 回撤比例 × `trailing_adx_k_wide`（默认 1.5 ⇒ 12% ✓）
+                                     · **进入 / 保持** ✓（**无缓冲带** ✗✓；上沿 = 下沿 = `index_cap_high_adx`（25 ✓））：
+                                       进入【放宽】= 现成的强趋势判据（`ADX > 25` **连续 ≥2 天** ∧
+                                         门槛日抬升 ∧ `dir=上升`）✓；
+                                       保持【放宽】= `ADX > 25` ∧（`dir=上升` **∨ 多头**（`+DI > −DI` ✓））✓
+                                       ⇒ ★★【2026-10-12 用户要求 ✓】用户原话 ✓："**不需要 adx<20 的缓冲，
+                                         只要不满足 adx>25，dir=上升 ∨ 多头（+DI > −DI ✓）就收紧**" ✓
+                                         ⇒ **进严、出宽** ✓ = **延续既有状态** ✓（放宽日更多、换挡更少 ✓）；
+                                       ⚠️ 旧控件「**缓冲带下沿（ADX）**」与键 `trailing_adx_wide_exit_adx`
+                                         **已整体删除** ✗（用户上方原话 ✓ ⇒ 不留半开档 ✗）。
+                                     · ⚠️ 控件 id 约定 ✓ = `params-` + 键名（`_`→`-` ✓）
+                                       ⇒ 由 `test_backtest_config_store.py` 强制"有键必有控件" ✓；
+                                     · ⚠️ 单位：倍数是**无量纲** ✓（`1.5` = ×1.5 ✓）；方向口径是**布尔三态** ✓。 -->
+
+                                <div>
+                                    <label for="params-trailing-mode" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">移动止损模式</label>
+                                    <select id="params-trailing-mode" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="移动止损模式">
+                                        <option value="">留空=默认 fixed（现状）</option>
+                                        <option value="fixed">fixed（固定回撤比例）</option>
+                                        <option value="adx_scaled">adx_scaled（两档：基础 / 放宽）</option>
+                                    </select>
                                 </div>
                                 <div>
-                                    <label for="params-max-hold-days" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">持有天数</label>
-                                    <input type="number" id="params-max-hold-days" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="120" step="1" value="10" aria-label="持有天数">
+                                    <label for="params-trailing-adx-k-wide" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">放宽档倍数（强趋势）</label>
+                                    <input type="number" id="params-trailing-adx-k-wide" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.05" max="5" step="0.05" placeholder="留空=默认 1.5" aria-label="放宽档倍数">
+                                </div>
+                                <div>
+                                    <!-- ★★【2026-10-12 用户要求 ✓】旧「缓冲带下沿（ADX）」控件**已删除** ✗，
+                                         换成本「保持【放宽】方向口径」✓（键 `trailing_adx_wide_hold_bull` ✓）：
+                                         用户原话 ✓："**不需要 adx<20 的缓冲，只要不满足 adx>25，
+                                           dir=上升 ∨ 多头（+DI > −DI ✓）就收紧**" ✓ -->
+                                    <label for="params-trailing-adx-wide-hold-bull" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">保持【放宽】方向口径</label>
+                                    <select id="params-trailing-adx-wide-hold-bull" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="保持放宽档的方向口径">
+                                        <option value="">留空=默认（dir=上升 ∨ 多头）</option>
+                                        <option value="true">true（dir=上升 ∨ 多头：+DI&gt;−DI）</option>
+                                        <option value="false">false（只认 dir=上升，旧行为）</option>
+                                    </select>
+                                </div>
+                                <!-- ★★【2026-10-10 用户要求 ✓】**「加仓标的止损」设置项已整体移除** ✗ ★★
+                                     用户原话 ✓："**前端去除加仓标的止损的相关设置，默认为否，不启用**" ✓
+                                     · 原先 3 个控件（`params-enable-add-stop` ✓ /
+                                       `params-add-stop-return-threshold` ✓ /
+                                       `params-add-stop-drawdown-pct` ✓）**已删** ✗；
+                                      保存/回填侧（`backtest.js` ✓）与后端白名单
+                                       （`backtest_config_store.EXTRA_KEYS` ✓）**一并注销** ✓
+                                       —— 双向都拔掉 ✓，避免"半边接线"✗ 那种历史事故 ✓。
+                                     · **默认 = 否（不启用）** ✓：内核常量
+                                       `trading/add_stop_rule.DEFAULT_ENABLE_ADD_STOP = False` ✓；
+                                       yaml 里那 3 行也已**还原为注释** ✓。
+                                     · **功能没删** ✓（规则实现仍在 ✓，回测与实盘共用 ✓）：
+                                       要启用 ⇒ 手改 `config/backtest_engine_config.yaml`
+                                       的 `backtest:` 节写 `enable_add_stop: true` ✓。
+                                     · 生效状态仍可在本页顶部「参数总览 → 加仓 / 止损」
+                                       里**看到** ✓（会显示"关 · 内置默认"✓）。 -->
+                                <div>
+                                    <!-- ★★【2026-10-09 用户要求 ✓】**「持有天数」现在真的生效了** ✗→✓
+                                         用户原话 ✓："**a，持有天数需要生效**" ✓
+                                         · 语义 ✓：持有**超过 N 个交易日** 且 收益率 ≤ **5%** ⇒ 判
+                                           「**持仓过期**」卖出 ✓ —— ⚠️ **不是**"到 N 天就卖" ✗
+                                           （收益率高于阈值 ⇒ 继续持有 ✓）。
+                                         · 引擎 ✓：唯一解析口 `resolve_position_expire_hold_days()`
+                                           （`utils/backtest_mode.py` ✓ **回测与实盘共用** ✓）：
+                                           显式 `position_expire_hold_days` 优先 ✓ ⇒
+                                           **回落本键（`hold_period`）** ✓ ⇒ 兜底 10 ✓。
+                                         · ⚠️ 与旧硬编码默认 **10 天相同** ⇒ 历史结果**不变** ✓
+                                           （只有你改它时才生效 —— 那正是本次要的 ✓）。 -->
+                                    <label for="params-hold-period" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">持有天数</label>
+                                    <input type="number" id="params-hold-period" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="120" step="1" value="10" aria-label="持有天数（持仓过期）">
                                 </div>
                                 <!-- 【2026-09-27 新增】模式与开关：写入 config/backtest_engine_config.yaml 的 `backtest:` 节 ✓ -->
                                 <div>
@@ -966,6 +1119,23 @@
                                         <option value="scored">scored（否决 + 评分门槛）</option>
                                         <option value="veto_only">veto_only（免评分，仍判否决）</option>
                                         <option value="direct">direct（直通入池：无评分、无一票否决）</option>
+                                    </select>
+                                </div>
+                                <!-- ★★【2026-10-08 用户需求 ✓ REQ-2026-008】**买入股票池排序** ✗→✓
+                                     用户原话 ✓："**是否排序通过回测参数设置，前端可以设置**" ✓
+                                     ⚠️ 放在**主区**（紧挨「入池模式」✓）✗✓ —— 原先放在下方
+                                       「高级参数」折叠卡片里 ✗ ⇒ 用户**看不到**（默认收起 ✗）⇒ 已移出 ✓
+                                     ⚠️ 控件 id 约定 ✓ = `params-` + 键名（`_`→`-` ✓）
+                                       ⇒ `pool_order` → `params-pool-order` ✓
+                                     ⚠️ 留空 = **跟随**（后端把该键还原为注释 ✓ ⇒ 回落
+                                       `reverse_pool_order` ⇒ 再回落 `added_asc` = 现状 ✓） -->
+                                <div>
+                                    <label for="params-pool-order" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">买入股票池排序</label>
+                                    <select id="params-pool-order" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="买入股票池排序">
+                                        <option value="" selected>未显式设置（跟随，默认正序 = 现状）</option>
+                                        <option value="added_asc">added_asc（正序，老票优先）</option>
+                                        <option value="added_desc">added_desc（倒序，新票优先）</option>
+                                        <option value="mid_score">mid_score（★ K2：持仓股优先 + 非持仓"距池内中位越近越优先"）</option>
                                     </select>
                                 </div>
                                 <div>
@@ -1020,14 +1190,6 @@
                                             <option value="false">关闭</option>
                                         </select>
                                     </div>
-                                    <div>
-                                        <label for="params-adx-entry-mode" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">入场口径</label>
-                                        <select id="params-adx-entry-mode" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="入场口径">
-                                            <option value="" selected>未显式设置（默认 range）</option>
-                                            <option value="range">range（数值区间，21&lt;ADX&lt;30）</option>
-                                            <option value="band">band（档位集合，旧口径）</option>
-                                        </select>
-                                    </div>
                                     <!-- ★ `params-adx-entry-range` = 键名派生的**稳定 id** ✓（四个输入同属一键 ✓）
                                          ⚠️ `display:contents` ✓ = 不破坏外层 grid 布局 ✓（各框仍各占一格 ✓）
                                          ★【2026-09-29 用户要求 ✓】**两段并集** ✓：段① ∪ 段②（段间空当 = **拒** ✗）
@@ -1050,15 +1212,6 @@
                                             <input type="number" id="params-adx-range2-hi" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.5" placeholder="如 42" aria-label="入场段②上限">
                                         </div>
                                     </div>
-                                    <div>
-                                        <label for="params-adx-bands" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">档位集合（仅 band 口径）</label>
-                                        <select id="params-adx-entry-bands" multiple size="3" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="入场档位集合">
-                                            <option value="明确">明确（ADX ≥ 25）</option>
-                                            <option value="萌芽">萌芽（20 ~ 25，放宽）</option>
-                                            <option value="震荡">震荡（&lt; 20）</option>
-                                        </select>
-                                        <span style="font-size:11px; color:#9ca3af;">不选 = 未设置（默认只放「明确」）</span>
-                                    </div>
                                     <!-- ★★【2026-09-30 用户要求 ✓】个股放行**新增「`close(T-1) > MA20`」** ✗→✓
                                          用户原话 ✓："**个股放行过滤增加 t-1(close) > ma20**" ✓
                                          · **只约束首仓** ✗✓（**加仓不判** ✗ —— 加仓只看 `dir=上升` ✓）
@@ -1067,7 +1220,7 @@
                                          · 缺数据（收盘不足 20 根 / 取不到）⇒ **不放行** ✗（保守 ✓）
                                          ⚠️ 留空 = **未显式设置** ✓ ⇒ 走代码默认（**开启** ✓ / MA20 ✓） -->
                                     <div>
-                                        <label for="params-adx-entry-require-above-ma" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">首仓须 close(T-1) &gt; MA20<br><span style="font-weight:400;color:#9ca3af;">（个股放行附加条件）</span></label>
+                                        <label for="params-adx-entry-require-above-ma" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">首仓须 close(T-1) &gt; MA20</label>
                                         <select id="params-adx-entry-require-above-ma" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="首仓须 close(T-1) 大于 MA20">
                                             <option value="" selected>未显式设置（默认：开启）</option>
                                             <option value="true">开启（须站上均线才放行首仓）</option>
@@ -1082,7 +1235,7 @@
                                          · 关掉本开关 ⇒ 加仓**回到 2026-09-29 口径** ✓（只看 `dir=上升` ✓）
                                          · MA 周期与首仓**共用** `adx_entry_ma_period` ✓（默认 20 ✓） -->
                                     <div>
-                                        <label for="params-adx-add-require-above-ma" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">加仓也须 close(T-1) &gt; MA20<br><span style="font-weight:400;color:#9ca3af;">（与首仓开关独立）</span></label>
+                                        <label for="params-adx-add-require-above-ma" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">加仓也须 close(T-1) &gt; MA20</label>
                                         <select id="params-adx-add-require-above-ma" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="加仓也须 close(T-1) 大于 MA20">
                                             <option value="" selected>未显式设置（默认：开启）</option>
                                             <option value="true">开启（加仓也须站上均线）</option>
@@ -1090,7 +1243,7 @@
                                         </select>
                                     </div>
                                     <div>
-                                        <label for="params-adx-entry-ma-period" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">MA 周期<br><span style="font-weight:400;color:#9ca3af;">（首仓 / 加仓**共用**）</span></label>
+                                        <label for="params-adx-entry-ma-period" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">MA 周期</label>
                                         <input type="number" id="params-adx-entry-ma-period" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="2" max="250" step="1" placeholder="留空=未设置（默认 20）" aria-label="MA 周期（首仓与加仓共用）">
                                     </div>
                                     <div>
@@ -1119,19 +1272,17 @@
                                         </datalist>
                                     </div>
                                     <div>
-                                        <label for="params-index-adx-dir-mode" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">大盘方向口径</label>
-                                        <select id="params-index-adx-dir-mode" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="大盘方向口径">
-                                            <option value="" selected>未显式设置（回落个股方向口径）</option>
-                                            <option value="two_day">two_day</option>
-                                            <option value="epsilon">epsilon</option>
+                                        <label for="params-index-adx-dir-mode" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">大盘方向判定</label>
+                                        <select id="params-index-adx-dir-mode" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="大盘方向判定">
+                                            <option value="two_day" selected>2 日同向（默认：连续两日同向才改方向）</option>
+                                            <option value="epsilon">单日变化超阈值才改方向</option>
                                         </select>
                                     </div>
                                 </div>
 
-                                <div style="font-size:11px; font-weight:700; color:#6b7280; margin:12px 0 6px;">③ 当日仓位上限（仅约束「开新仓」；比例可写小数或百分数：0.5 = 50）</div>
-                                <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px;">
+                                <div style="font-size:11px; font-weight:700; color:#6b7280; margin:12px 0 6px;">③ 当日仓位上限（仅约束「开新仓」；**v2.2 规则**；比例 0.5 = 50%）</div>                                <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px;">
                                     <div>
-                                        <label for="params-enable-index-cap" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">仓位上限总开关</label>
+                                        <label for="params-enable-index-position-cap" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">仓位上限总开关</label>
                                         <select id="params-enable-index-position-cap" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="仓位上限总开关">
                                             <option value="" selected>未显式设置（跟随模式预设）</option>
                                             <option value="true">开启</option>
@@ -1139,75 +1290,121 @@
                                         </select>
                                     </div>
                                     <div>
-                                        <label for="params-index-cap-high-adx" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">规则1：ADX 高于</label>
-                                        <input type="number" id="params-index-cap-high-adx" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.5" placeholder="留空=未设置（默认 25）" aria-label="规则1 ADX 阈值">
-                                    </div>
-                                    <div>
-                                        <label for="params-index-cap-high-ratio" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">规则1：上限比例</label>
-                                        <input type="number" id="params-index-cap-high-ratio" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.05" placeholder="留空=未设置（默认 1.0）" aria-label="规则1 上限比例">
-                                    </div>
-                                    <div>
-                                        <label for="params-index-cap-low-adx" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">规则2：ADX 低于</label>
-                                        <input type="number" id="params-index-cap-low-adx" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.5" placeholder="留空=未设置（默认 18）" aria-label="规则2 ADX 阈值">
-                                    </div>
-                                    <div>
-                                        <label for="params-index-cap-low-ratio" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">规则2：上限比例</label>
-                                        <input type="number" id="params-index-cap-low-ratio" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.05" placeholder="留空=未设置（默认 0.5）" aria-label="规则2 上限比例">
-                                    </div>
-                                    <!-- ★★【2026-09-30 用户要求 ✓】规则2 的**附加条件** ✗→✓
-                                         用户原话 ✓："大盘仓位控制规则：**adx<18 时增加条件，
-                                         dir 上升，而且 >ma20**" ✓
-                                         · 满足 ⇒ 规则2 的 50% 档 ✓；
-                                         · 不满足（**收盘 ≤ MA20** ✓ / MA 不足 ✓）⇒ 落**兜底**档 ✓
-                                           （默认 0% ⇒ **不允许开新仓** ✓）
-                                         · 数据源 = `market_index_adx.close` ✓（与 ADX 同表 ✓ 零联网 ✓）
-                                         · 只用 **T-1** ✓（收盘 + 含 T-1 的 MA 均值 ✓ ⇒ 不前视 ✓）
-                                         ⚠️ 留空 = **未显式设置** ✓ ⇒ 走代码默认（**开启** ✓） -->
-                                    <div>
-                                        <label for="params-index-cap-low-require-above-ma" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">规则2 附加条件<br><span style="font-weight:400;color:#9ca3af;">（ADX&lt;18 时还须收盘 &gt; MA20）</span></label>
-                                        <select id="params-index-cap-low-require-above-ma" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="规则2 附加条件（收盘>MA20）">
-                                            <option value="" selected>未显式设置（默认：开启）</option>
-                                            <option value="true">开启（须收盘 &gt; MA20 才给规则2 档）</option>
-                                            <option value="false">关闭（旧行为：ADX&lt;18 且上升即给档）</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label for="params-index-cap-ma-period" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">规则2：MA 周期</label>
-                                        <input type="number" id="params-index-cap-ma-period" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="2" max="250" step="1" placeholder="留空=未设置（默认 20）" aria-label="规则2 MA 周期">
-                                    </div>
-                                    <!-- ★★【2026-10-05 用户要求 ✓】**板块回退** ✗→✓ ★★
-                                         用户原话 ✓：全A **不放行**（兜底 0%）时，若**科创板/创业板**
-                                         adx 符合放行规则 ⇒ **按部分放行（规则2）**，但**只能买对应板块**的票 ✓
-                                         · 全A **放行**（规则1/规则2）⇒ **全部股票**照旧 ✓（不看板块 ✓）
-                                         · 板块指数**放行**（规则1 或 规则2）⇒ 一律按**规则2 比例** ✓
-                                           （⚠️ 即便走规则1 也**不给 100%** ✗ —— 用户口径 ✓）
-                                         · ★★【同日二次调整 ✓】**双创同时放行 ⇒ 整体不放行** ✗✓
-                                           （用户原话 ✓："当科创板和创业板同时放行时，判定为整体不放行"✓
-                                            ⇒ 该细则在**后端判定层**实现 ✓，此处**无对应控件** ✗）
-                                         · 前置 ✓：两个板块指数需**已初始化 ADX** ✓
-                                           （2026-10-05 已初始化 ✓：各 1636 天 ✓ 2020-01-02 起 ✓）
-                                         留空 = 未显式设置 ⇒ 走代码默认（**开启** ✓ / 上列两个代码 ✓） -->
-                                    <div>
-                                        <label for="params-index-cap-board-fallback" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">板块回退<br><span style="font-weight:400;color:#9ca3af;">（全A 不放行时按板块指数放行）</span></label>
-                                        <select id="params-index-cap-board-fallback" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="板块回退开关">
-                                            <option value="" selected>未显式设置（默认：开启）</option>
-                                            <option value="true">开启（全A 兜底时，双创板块各自判）</option>
-                                            <option value="false">关闭（旧行为：全A 兜底 ⇒ 全部不买）</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label for="params-index-cap-star-code" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">科创板：指数代码</label>
-                                        <input type="text" id="params-index-cap-star-code" list="idx-code-options" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" placeholder="留空=未设置（默认 000688.SH 科创50）" aria-label="科创板指数代码">
-                                    </div>
-                                    <div>
-                                        <label for="params-index-cap-chinext-code" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">创业板：指数代码</label>
-                                        <input type="text" id="params-index-cap-chinext-code" list="idx-code-options" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" placeholder="留空=未设置（默认 399006.SZ 创业板指）" aria-label="创业板指数代码">
-                                    </div>
-                                    <div>
-                                        <label for="params-index-cap-other-ratio" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">兜底：上限比例<br><span style="font-weight:400;color:#9ca3af;">（18~25 / dir≠上升 / 收盘≤MA20 / 缺数据）</span></label>
-                                        <input type="number" id="params-index-cap-other-ratio" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.05" placeholder="留空=未设置（默认 0 = 不允许开仓）" aria-label="兜底上限比例">
+                                        <label for="params-index-cap-ma-period" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">大盘 MA 周期（均线条件用）</label>
+                                        <input type="number" id="params-index-cap-ma-period" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="2" max="250" step="1" placeholder="留空=未设置（默认 20）" aria-label="大盘 MA 周期">
                                     </div>
                                 </div>
+                                <div style="margin-top:10px; border:1px solid #e5e7eb; border-radius:6px; padding:10px; background:#fafafa;">
+                                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+                                    <span style="font-size:12px; font-weight:700; color:#374151;">规则1（下限 &lt; ADX &lt; 上限）</span>
+                                    <label style="font-size:11px; color:#374151; display:flex; align-items:center; gap:4px; cursor:pointer; user-select:none;">
+                                        <input type="checkbox" id="params-index-cap-rule1-enabled" checked aria-label="启用规则1"> 启用
+                                    </label>
+                                </div>
+                                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px;">
+                                        <div><label for="params-index-cap-high-adx" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">ADX 下限（不含）</label>
+                                            <input type="number" id="params-index-cap-high-adx" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.5" placeholder="默认 25" aria-label="旧规则1 ADX 下限"></div>
+                                        <div><label for="params-index-cap-high-adx-upper" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">ADX 上限（不含）</label>
+                                            <input type="number" id="params-index-cap-high-adx-upper" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.5" placeholder="默认 45" aria-label="旧规则1 ADX 上限"></div>
+                                        <div><label for="params-index-cap-high-min-days" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">连续天数 ≥</label>
+                                            <input type="number" id="params-index-cap-high-min-days" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="60" step="1" placeholder="默认 2" aria-label="旧规则1 连续天数"></div>
+                                        <div><label for="params-index-cap-high-ratio" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">仓位上限</label>
+                                            <input type="number" id="params-index-cap-high-ratio" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.05" placeholder="默认 1.0" aria-label="旧规则1 仓位"></div>
+                                        <div><label for="params-index-cap-ret60-floor" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">ret60 阈值（-0.05 = -5%）</label>
+                                            <input type="number" id="params-index-cap-ret60-floor" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="-100" max="100" step="0.005" placeholder="默认 -0.05" aria-label="ret60 阈值"></div>
+                                        <div><label for="params-index-cap-ret60-ma-period" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">反转通道 MA 周期</label>
+                                            <input type="number" id="params-index-cap-ret60-ma-period" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="2" max="250" step="1" placeholder="默认 10" aria-label="反转通道 MA 周期"></div>
+                                    </div>
+                                </div>
+                                <div style="margin-top:10px; border:1px solid #e5e7eb; border-radius:6px; padding:10px; background:#fafafa;">
+                                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+                                    <span style="font-size:12px; font-weight:700; color:#374151;">规则2（ADX &lt; 上限）</span>
+                                    <label style="font-size:11px; color:#374151; display:flex; align-items:center; gap:4px; cursor:pointer; user-select:none;">
+                                        <input type="checkbox" id="params-index-cap-rule2-enabled" checked aria-label="启用规则2"> 启用
+                                    </label>
+                                </div>
+                                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px;">
+                                        <div><label for="params-index-cap-low-adx" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">ADX 上限（不含）</label>
+                                            <input type="number" id="params-index-cap-low-adx" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.5" placeholder="默认 18" aria-label="旧规则2 ADX 上限"></div>
+                                        <div><label for="params-index-cap-low-min-days" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">连续天数 ≥</label>
+                                            <input type="number" id="params-index-cap-low-min-days" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="60" step="1" placeholder="默认 2" aria-label="旧规则2 连续天数"></div>
+                                        <div><label for="params-index-cap-low-ratio" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">仓位上限</label>
+                                            <input type="number" id="params-index-cap-low-ratio" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.05" placeholder="默认 0.7" aria-label="旧规则2 仓位"></div>
+                                        <div><label for="params-index-cap-low-require-above-ma" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">站上均线条件</label>
+                                            <select id="params-index-cap-low-require-above-ma" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="旧规则2 站上均线">
+                                                <option value="true" selected>要求 收盘 &gt; MA（大盘 MA 周期）</option>
+                                                <option value="false">不要求</option>
+                                            </select></div>
+                                    </div>
+                                </div>
+                                <div style="margin-top:10px; border:1px solid #e5e7eb; border-radius:6px; padding:10px; background:#fafafa;">
+                                    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+                                    <span style="font-size:12px; font-weight:700; color:#374151;">规则3（转跌档）</span>
+                                    <label style="font-size:11px; color:#374151; display:flex; align-items:center; gap:4px; cursor:pointer; user-select:none;">
+                                        <input type="checkbox" id="params-index-cap-rule3-enabled" checked aria-label="启用规则3"> 启用
+                                    </label>
+                                </div>
+                                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px;">
+                                        <div>
+                                            <label for="params-index-cap-v22-r5-min" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">ADX 下限（含）</label>
+                                            <input type="number" id="params-index-cap-v22-r5-min" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.5" placeholder="空 = 无下限" aria-label="r5 ADX 下限">
+                                        </div>
+                                        <div>
+                                            <label for="params-index-cap-v22-r5-max" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">ADX 上限（不含）</label>
+                                            <input type="number" id="params-index-cap-v22-r5-max" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.5" placeholder="空 = 无上限" aria-label="r5 ADX 上限">
+                                        </div>
+                                        <div>
+                                            <label for="params-index-cap-v22-r5-dir" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">方向</label>
+                                            <select id="params-index-cap-v22-r5-dir" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="r5 方向">
+                                                <option value="" selected>未显式设置（用默认）</option>
+                                                <option value="both_up">ADX↑ ∧ 指数↑</option>
+                                                <option value="adx_down_index_up">ADX↓ ∧ 指数↑</option>
+                                                <option value="any">不限方向</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label for="params-index-cap-v22-r5-ma" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">均线条件</label>
+                                            <select id="params-index-cap-v22-r5-ma" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="r5 均线条件">
+                                                <option value="" selected>未显式设置（用默认）</option>
+                                                <option value="none">不要求</option>
+                                                <option value="above_ma">收盘 &gt; MA（周期见上）</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label for="params-index-cap-v22-r5-pos" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">位置过滤</label>
+                                            <select id="params-index-cap-v22-r5-pos" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="规则3 位置过滤">
+                                                <option value="below_ma60" selected>仅阶段底部（收盘 &lt; MA60）</option>
+                                                <option value="any">不限位置</option>
+                                                <option value="above_ma60">仅顶部（收盘 &gt; MA60）</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label for="params-index-cap-v22-r5-ratio" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">仓位上限</label>
+                                            <input type="number" id="params-index-cap-v22-r5-ratio" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.05" placeholder="留空=用默认" aria-label="r5 仓位上限">
+                                        </div>
+                                    </div>
+                                </div>
+                                <div style="margin-top:10px; border:1px solid #e5e7eb; border-radius:6px; padding:10px; background:#fafafa;">
+                                    <div style="font-size:12px; font-weight:700; color:#374151; margin-bottom:8px;">其他</div>
+                                    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px;">
+                                        <div>
+                                            <label for="params-index-cap-v22-other-ratio" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">仓位上限</label>
+                                            <input type="number" id="params-index-cap-v22-other-ratio" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.05" placeholder="留空=未设置（默认 0 = 不允许开仓）" aria-label="其他档仓位上限">
+                                        </div>
+                                        <div>
+                                            <label for="params-board-crowding-stop-buy-pct" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">拥挤度停买线（%）</label>
+                                            <input type="number" id="params-board-crowding-stop-buy-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.1" placeholder="留空=未设置（默认 96；0 = 关闭）" aria-label="拥挤度停买线">
+                                        </div>
+                                        <div>
+                                            <label for="params-board-crowding-sell-pct" style="font-size:11px; font-weight:600; color:#4b5563; display:block; margin-bottom:4px;">拥挤度卖出线（%）</label>
+                                            <input type="number" id="params-board-crowding-sell-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0" max="100" step="0.1" placeholder="留空=未设置（默认 99；0 = 关闭）" aria-label="拥挤度卖出线">
+                                        </div>
+                                    </div>
+                                </div>
+                                <p style="color:#9ca3af;font-size:11px;margin:8px 0 0;">
+                                    ⚠️ 求值顺序：<b>规则1 → 规则2 → 规则3</b>；都不满足 ⇒ 其他档。三条可<b>逐条勾选启用</b>（取消勾选 = 停用该条，直接落到下一条 / 其他档，便于回测 A/B）。
+                                    区间左闭右开 <b>[下限, 上限)</b>，留空 = 无界；均线周期复用上方的「大盘 MA 周期」。
+                                </p>
                                 <p style="color:#9ca3af;font-size:11px;margin:8px 0 0;">
                                     ⚠️ 比例比较用 <b>≥</b>（上限 0% ⇒ 空仓也<b>不允许</b>开仓）。改完请点下方「保存配置」✓。
                                 </p>
@@ -2520,15 +2717,46 @@
                 ① 前端回填 **id 写错** ✗（`params-add-open-rise` ✗ → `params-enable-add-open-rise-check` ✓）
                    ⇒ 「加仓开盘限幅」下拉保存后永远显示默认 ✓ 已修 ✓；
                 ② 后端 `GET /backtest/configs` 改为**无条件**返回 yaml 值 ✓（DB 无行也返回 ✓）；
-                ③ 后端写 yaml 被拒时**不再假成功** ✗ ⇒ 返回 `success:false` + 原因 ✓ --> 
-    <script src="/static/js/dashboard_stats.js?v=36"></script>
+                ③ 后端写 yaml 被拒时**不再假成功** ✗ ⇒ 返回 `success:false` + 原因 ✓
+         【2026-10-10】v=37：★★ 首页**用「板块拥挤度」卡替换「风控 VaR」卡** ✗→✓ ★★
+                （用户原话 ✓："计算科创板和创业板相对全a指数的拥挤度，在数据库持久化，
+                  并在首页展示，**替换现在首页的 var 指标**" ✓）
+                · 后端 ✓：`market_index_adx` **就地加 4 列**（`ret20` / `crowding` /
+                  `crowding_pct` / `crowding_pct_n` ✓，**不新建表** ✗ —— 用户口径 ✓）；
+                  老库补列走 `utils/schema_migrations.py` 的幂等 ALTER TABLE 迁移 ✓；
+                  计算在 `utils/sector_crowding.py` ✓（**无前视** ✓），日更【第13步】写入 ✓；
+                · 接口 ✓：`/api/sector-crowding/latest` ✓；
+                · 前端 ✓：本页卡片 + `dashboard_stats.js` 的 `loadSectorCrowding()` ✓
+                  （**改了经典脚本 ⇒ 必须 bump 版本号** ✗✓，见上方统一号规则 ✓） -->
+    <!-- ★【2026-10-10】v=42：回测配置页新增**移动止损「ADX 分档」4 项** ✗→✓
+         （用户："**建议先简化，只根据 adx 分档**" ✓ ⇒ `trailing_mode` 下拉 ✓ +
+           `trailing_adx_k_high/_mid/_low` 三个倍数 ✓；保存/回填两侧接线 ✓；
+           ⚠️ 默认 `fixed` = 现状 ⇒ **零行为变化** ✓）-->
+    <!-- ★【2026-10-10】v=41：回测历史详情**移除重复的「参数总览（当前生效值 · 来源）」卡** ✗→✓
+         （用户："**不需要重复展示，请去除**" ✓ ⇒ 连带删净渲染器/加载器/调用点 ✓；
+          保留上方「本次回测的参数设置」（该次回测的历史值 ✓）✓；后端 param_overview 保留 ✓）-->
+    <!-- ★【2026-10-12】v=44：移动止损**取消 20 缓冲带** ✗→✓
+         （用户原话 ✓："**不需要 adx<20 的缓冲，只要不满足 adx>25，dir=上升 ∨ 多头
+           （+DI > −DI ✓）就收紧**" ✓）
+         · 保持【放宽】= `ADX > index_cap_high_adx`（**同一个键 ✓、同一个严格号 ✓**）
+           ∧（`dir=上升` **∨ 多头** ✓）；**进入端一字不动** ✓（仍只认 `dir=上升` ✓ ⇒ 进严出宽 ✓
+           ⇒ 延续既有状态 ✓：放宽日更多、换挡更少 ✓）；
+         · 控件 ✓：「缓冲带下沿（ADX）」**已整体删除** ✗ ⇒ 换「保持【放宽】方向口径」三态下拉
+           （键 `trailing_adx_wide_hold_bull` ✓；留空 = 默认 `true` ✓）；
+         · 同步面 ✓：yaml ✓／白名单 ✓／实盘默认字典 ✓／判定 ✓／JS 保存+回填 ✓ —— **一处不留** ✗；
+         · ⚠️ 默认 `fixed` ⇒ 仍**零行为变化** ✓）-->
+    <!-- ★【2026-10-13】v=45：① 板块回退**只认规则1** ✗→✓（收紧门槛 ✓）；
+         ② **规则2 也加「连续 ≥N 天 + 门槛日抬升」限制** ✗→✓（镜像规则1 ✓）
+            ⇒ 新键 `index_cap_low_min_days`（默认 **2** ✓；置 1 = 旧行为 ✓）；
+         ③ 前端同步 ✓：新增「规则2：ADX<18 连续天数」控件 ✓ + JS **保存/回填**两侧接线 ✓。 -->
+    <script src="/static/js/dashboard_stats.js?v=57"></script>
     <!-- ★【2026-10-07】v=36：初始化页新增「**大盘指数 ADX**」维度（页面/JS/后端三处同步 ✓）；
          并补齐全新安装的两处结构缺口：`trading_plan` 表（DDL ✓）+ `khunter.key_date` 列（DDL ✓ 与老库迁移 ✓）-->
-    <script type="module" src="/static/js/app.js?v=36"></script>
-    <script src="/static/js/kline_chart.js?v=36"></script>
-    <script src="/static/js/init_simple.js?v=36"></script>
-    <script src="/static/js/trading.js?v=36"></script>
-    <script src="/static/js/data_update.js?v=36"></script>
+    <script type="module" src="/static/js/app.js?v=57"></script>
+    <script src="/static/js/kline_chart.js?v=57"></script>
+    <script src="/static/js/init_simple.js?v=57"></script>
+    <script src="/static/js/trading.js?v=57"></script>
+    <script src="/static/js/data_update.js?v=57"></script>
     
     <!-- 回测结果模态框 -->
     <div id="backtest-result-modal" class="modal" style="display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; overflow: auto; background-color: rgba(0,0,0,0.4);">

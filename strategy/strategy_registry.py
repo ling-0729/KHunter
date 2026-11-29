@@ -242,6 +242,32 @@ class StrategyRegistry:
                 print(f"  [ERROR] 加载 {module_name} 失败: {e}")
                 import traceback
                 traceback.print_exc()
+
+        # ★★【2026-11-12 ✓】**清理已下线的策略** ✗→✓
+        #   事故 ✓：策略文件被移入 `strategy/disabled/` 后，**单例注册表**里
+        #     旧条目不会自己消失 ✗ ⇒ 前端下拉 / 回测仍可选到"已下线策略"✗✓
+        #     （实测：文件已移走，接口仍返回 低波趋势策略 / 恐慌反包策略 ✗）。
+        #   ⇒ 扫描完就**删掉"类所在文件已不在本目录"的条目** ✓
+        #     （只看 `strategy/` 下的模块 ✓，别处注册的不动 ✗；失败则保留不动 ✓）。
+        try:
+            alive = set()
+            for name, obj in list(self.strategies.items()):
+                mod = sys.modules.get(getattr(type(obj), '__module__', '') or '')
+                f = getattr(mod, '__file__', None) if mod else None
+                if not f:
+                    continue                            # 判不出 ⇒ 保留 ✓（保守 ✓）
+                fpath = Path(f)
+                try:
+                    same_dir = fpath.parent.resolve() == strategy_path.resolve()
+                except Exception:
+                    same_dir = False
+                if same_dir and not fpath.exists():
+                    self.strategies.pop(name, None)
+                    print(f"  [DROP] 已下线（文件不存在）: {name}")
+                    continue
+                alive.add(name)
+        except Exception as e:                          # 纯清理 ✓ ⇒ 绝不阻断 ✗
+            print(f"  [WARN] 清理已下线策略失败（忽略）: {e}")
     
     def run_strategy(self, strategy_name, stock_data_dict):
         """

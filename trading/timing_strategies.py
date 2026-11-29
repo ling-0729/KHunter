@@ -176,6 +176,11 @@ class TimingStrategyFactory:
             logger.info("创建顺势宝策略实例")
             from trading.macd_bollinger_strategy import ShunShiBaoStrategy
             return ShunShiBaoStrategy(config)
+        elif strategy_name in ("always", "always_buy"):
+            # 研究对照：无条件买入，用于隔离“选股 vs 择时”
+            logger.info("创建无条件买入对照策略实例（仅研究用）")
+            from trading.always_buy_timing import AlwaysBuyStrategy
+            return AlwaysBuyStrategy(config)
         else:
             logger.error(f"未知的择时策略: {strategy_name}")
             raise ValueError(f"Unknown timing strategy: {strategy_name}")
@@ -190,12 +195,46 @@ class TimingStrategyFactory:
 # 现收敛为唯一实现：名单与合并键只有一份，新增海龟类策略只改这里。
 TURTLE_FAMILY_STRATEGIES = ('turtle', 'low_turtle', 'turtle_plus')
 
+# ★★【2026-10-09 用户要求 ✓】**加仓盈利门槛「窗口」的默认值** ✗→✓ ★★
+#   用户原话 ✓（★ 当日**改过三次**，此处为**最新**口径 ✓）：
+#     "**加仓区间改为 2-50%**" ✓
+#     （⚠️ 沿革 ✓：当日先后定过 `4% / 20%` ✗、`5% / 25%` ✗、`2% / 30%` ✗
+#       ⇒ **均已被本次覆盖** ✓，**以本处为准** ✓ —— 这也是为什么下面的注释
+#       只描述**当前**口径 ✓，不逐版留痕 ✓）
+#   ⇒ 加仓盈利窗口 = **[add_profit_min, add_profit_max] = [2%, 50%]** ✓（**含端点** ✓）：
+#      · `profit < 2%`  ✗ ⇒ 不加仓（盈利太薄 ✓）；
+#      · `2% ≤ profit ≤ 50%` ✓ ⇒ 允许加仓；
+#      · `profit > 50%` ✗ ⇒ **不加仓**（★ 新增上限 ✓：**不追高** ✓）。
+#   ⚠️ **单一真源** ✗✓：本常量被 `TURTLE_DEFAULT_PARAMS` ✓ 与策略代码
+#     （`turtle_strategy.TurtleStrategy.__init__` ✓）共同引用 ⇒ **不会三层漂移** ✗✓
+#     （这正是本项目历史上踩过的坑 ✗："批量回测与单次回测差一倍" ✓）。
+DEFAULT_ADD_PROFIT_MIN = 0.02
+DEFAULT_ADD_PROFIT_MAX = 0.50
+#: ★★【2026-10-09 用户要求 ✓】**「买入点」的盈利门槛** ✓（**只有海龟plus 用** ✓）★★
+#:   用户原话 ✓："**海龟plus的买入点**和之前保持一致，**2%即可**" ✓
+#:   ⇒ **只有下限 2%** ✓、**不设上界** ✓（= 旧口径 ✓）；
+#:     与上方「**加仓**窗口 `[2%, 50%]`」**刻意分开** ✗✓ —— 用户明确要求两者口径**不同** ✓：
+#:     **买入点 = 只有下限 2%** ✓（**无上界** ✗✓）／**加仓 = 窗口 [2%, 50%]** ✓。
+#:   ⚠️ 注意 ✓：本键与 `DEFAULT_ADD_PROFIT_MIN` **当前数值相同（都是 2%）** ✗✓ ——
+#:     但**语义不同** ✗✓（一个是"买入点门槛、无上界"✓，一个是"加仓窗口下界、有上界"✓）
+#:     ⇒ **不要把两者合并** ✗（合并会让"买入点"莫名其妙长出上界 ✗）。
+#:   ⚠️ 适用范围 ✗✓：**仅** `TurtlePlusStrategy` 的**空仓第二买点（首仓）** ✓；
+#:     海龟 / 低位海龟 **没有"第二买点"** ✓（其买入点是唐奇安通道突破 ✓，与盈利门槛无关 ✓）
+#:     ⇒ 它们的 `entry_profit_min` 恒为 `None` ✓（表示"本策略无此口径"✓，**不是读取失败** ✗）。
+DEFAULT_ENTRY_PROFIT_MIN = 0.02
+
 # 顶层 config → 策略参数的合并键（仅合并非 None，避免覆盖已有配置）
 TURTLE_FAMILY_PARAM_KEYS = (
     'n_entry', 'n_exit', 'atr_period', 'entry_atr', 'add_atr', 'exit_atr',
     'base_position_amount',
     # 海龟plus 专属（turtle/low_turtle 会忽略未知键）
-    'lookback_days', 'max_additions', 'add_profit_min',
+    # ★【2026-10-09】`add_profit_max` 随 `add_profit_min` 一起登记 ✗→✓
+    #   （漏登记 ⇒ 请求里的该键会被 `routes.py` 的 `k in TURTLE_FAMILY_PARAM_KEYS`
+    #     **静默丢掉** ✗ ⇒ 出现"界面设了不生效"✗ —— 与 `add_profit_min` 同理 ✓）
+    'lookback_days', 'max_additions', 'add_profit_min', 'add_profit_max',
+    # ★【2026-10-09 ✓】**买入点**（第二买点首仓）盈利门槛 ✓ —— 仅海龟plus 用 ✓
+    #   （漏登记 ⇒ 请求里的该键会被 `routes.py` 静默丢掉 ✗ ⇒ "界面设了不生效"✗）
+    'entry_profit_min',
     'require_add_atr', 'require_no_sell_between', 'require_higher_high',
 )
 
@@ -246,13 +285,24 @@ TURTLE_DEFAULT_PARAMS = {
     'entry_atr': 0.02, 'add_atr': 0.5, 'exit_atr': 2.0,
     'base_position_amount': 20000, 'preset': 'short',
     # 海龟plus 专属（turtle/low_turtle 会忽略未知键）
-    'lookback_days': 5, 'max_additions': 4, 'add_profit_min': 0.02,
+    # ★【2026-10-10 用户要求 ✓】加仓盈利窗口 **2% ~ 50%** ✗→✓
+    #   （旧值 2%（无上限 ✗）/ 4%~20% ✗ / 5%~25% ✗ / 2%~30% ✗ 均已被取代 ✓；
+    #    取值来自上方常量 ✓ ⇒ 单一真源 ✓）
+    'lookback_days': 5, 'max_additions': 4,
+    'add_profit_min': DEFAULT_ADD_PROFIT_MIN, 'add_profit_max': DEFAULT_ADD_PROFIT_MAX,
+    # ★【2026-10-09 ✓】买入点（第二买点首仓）= **2%** ✓（旧口径 ✓，与加仓窗口**分开** ✗✓）
+    'entry_profit_min': DEFAULT_ENTRY_PROFIT_MIN,
     'require_add_atr': True, 'require_no_sell_between': True,
 }
 
 # 低位海龟保持自身口径（低位股常低于 MA20，故 n_entry 极小且关闭 MA20 过滤）
+# ★★【2026-10-19 用户要求 ✓】**1/6/12 → 3/6/3** ✗→✓ ★★
+#   用户原话 ✓："**请将低位海龟择时策略的参数改为 3，6，3**" ✓
+#   ⚠️ 本常量是 `load_turtle_family_params('low_turtle')` 的**唯一返回值** ✓
+#     ⇒ 必须与 `LowTurtleStrategy.low_preset` ✓ ／ yaml `LowTurtleStrategy.params` ✓
+#       **三处同值** ✓（`test_turtle_config_unified` 会当场比对 ✓）。
 LOW_TURTLE_DEFAULT_PARAMS = {
-    'n_entry': 1, 'n_exit': 6, 'atr_period': 12,
+    'n_entry': 3, 'n_exit': 6, 'atr_period': 3,
     'entry_atr': 0.02, 'add_atr': 0.5, 'exit_atr': 2.0,
     'base_position_amount': 20000,
 }
@@ -267,7 +317,8 @@ def load_turtle_family_params(timing_strategy: str, config_manager=None) -> Dict
 
     取值规则：
       · turtle / turtle_plus → yaml 的 `TurtleStrategy.params`（**同一份** ✓）
-      · low_turtle           → 自身固定口径（1/6/12、无 MA20 过滤 ✓），不参与共享块 ✓
+      · low_turtle           → 自身固定口径（★ 2026-10-19 起 **3/6/3** ✓、无 MA20 过滤 ✓），
+                               不参与共享块 ✓
       · 非海龟类             → 返回 {}（调用方忽略注入 ✓）
       · 读取失败 / 块缺失    → 退回 TURTLE_DEFAULT_PARAMS（**10/5/10** ✓），并告警 ✓
 

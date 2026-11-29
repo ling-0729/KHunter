@@ -1309,12 +1309,14 @@ strategies:
         min: 0.25
         type: float
       atr_period:
-        default: 12
-        description: ATR计算周期
+        # ★【2026-10-19 用户要求 ✓】低位海龟 **3/6/3** ⇒ atr_period 12→3 ✓
+        #   ⚠️ `min` 必须放宽到 ≤3 ✗✓（原 `min: 5` 会**拦住 3** ✗，界面上改不下去 ✗）
+        default: 3
+        description: ATR计算周期（低位海龟 3 日）
         display_name: ATR周期
         group: ATR参数
         max: 30
-        min: 5
+        min: 1
         type: int
       base_position_amount:
         default: 20000
@@ -1340,15 +1342,18 @@ strategies:
         max: 4.0
         min: 1.0
         type: float
-      n1:
-        default: 1
-        description: 入场通道周期，突破此周期的最高价入场（低位版默认1）
+      # ★【2026-10-19 ✓】键名 `n1`/`n2` → **`n_entry`/`n_exit`** ✗→✓
+      #   缘由 ✗✓：`params` 里是 `n_entry`/`n_exit` ✓、父类 `TurtleStrategy.param_details`
+      #   也是 `n_entry`/`n_exit` ✓ ⇒ 旧键名**对不上实际参数** ✗（前端只能显示凭空的默认值 ✗）
+      n_entry:
+        default: 3
+        description: 入场通道周期，突破此周期的最高价入场（低位版默认3）
         display_name: 入场通道周期
         group: 通道参数
         max: 20
         min: 1
         type: int
-      n2:
+      n_exit:
         default: 6
         description: 出场通道周期，跌破此周期的最低价出场（低位版默认6）
         display_name: 出场通道周期
@@ -1378,26 +1383,28 @@ strategies:
     - description: 控制仓位的参数
       name: 仓位参数
     params:
+      # ★【2026-10-19 用户要求 ✓】低位海龟 **3/6/3**（n_entry/n_exit/atr_period ✓）
+      #   ⚠️ 与 `LowTurtleStrategy.low_preset` ✓ 及 `LOW_TURTLE_DEFAULT_PARAMS` ✓ **同值** ✗✓
       add_atr: 0.5
-      atr_period: 12
+      atr_period: 3
       base_position_amount: 20000
       entry_atr: 0.02
       exit_atr: 2.0
-      n_entry: 1
+      n_entry: 3
       n_exit: 6
       preset: custom
     presets:
       custom:
-        description: 低位海龟自定义配置，1日入场/6日离场，去除MA20过滤
-        display_name: 低位海龟(1/6)
+        description: 低位海龟自定义配置，3日入场/6日离场（ATR 3日），去除MA20过滤
+        display_name: 低位海龟(3/6)
         icon: 🐢
         params:
           add_atr: 0.5
-          atr_period: 12
+          atr_period: 3
           base_position_amount: 20000
           entry_atr: 0.02
           exit_atr: 2.0
-          n_entry: 1
+          n_entry: 3
           n_exit: 6
     support_method: ma20
   MA20MA60Strategy:
@@ -2702,12 +2709,28 @@ strategies:
         max: 8
         min: 0
         type: int
+      add_profit_max:
+        default: 0.5
+        description: 加仓盈利【上界】：盈利超过此比例则**不再加仓**（不追高）；0 = 不设上界；三策略共用
+        display_name: 加仓盈利上界
+        group: 加仓参数
+        max: 2.0
+        min: 0.0
+        type: float
       add_profit_min:
         default: 0.02
-        description: 加仓盈利门槛：较第一买点成交价需盈利此比例 —— 海龟plus 用
-        display_name: 加仓盈利门槛
+        description: 加仓盈利【下界】：盈利低于此比例**不加仓**；与上界共同构成加仓窗口；三策略共用
+        display_name: 加仓盈利下界
+        group: 加仓参数
+        max: 1.0
+        min: 0.0
+        type: float
+      entry_profit_min:
+        default: 0.02
+        description: 海龟plus「买入点」（空仓第二买点首仓）盈利门槛【只有下限、不设上界】；与加仓窗口是两套口径
+        display_name: 买入点盈利门槛
         group: 海龟plus
-        max: 0.1
+        max: 1.0
         min: 0.0
         type: float
     param_groups:
@@ -2715,6 +2738,8 @@ strategies:
       name: 通道与ATR
     - description: ATR 止损
       name: 止损
+    - description: 加仓盈利窗口（海龟 / 低位海龟 / 海龟plus **共用** ✓）
+      name: 加仓参数
     - description: 仅海龟plus 使用的第二买点判据
       name: 海龟plus
     params:
@@ -2729,8 +2754,38 @@ strategies:
       #   entry_atr=0.02 · add_atr=0.5 · base_position_amount=20000
       #   require_add_atr=true · require_no_sell_between=true · preset='short'
       #   → 如需调整，把对应键补写到这里即可 ✓
+      #
+      # ★★【2026-10-10 用户要求 ✓】**加仓盈利窗口 = [2%, 50%]** ✗→✓ ★★
+      #   用户原话 ✓（★ 当日**改过三次** ⇒ **以本处为最新口径** ✓）：
+      #     "**加仓区间改为 2-50%**" ✓
+      #     （⚠️ 沿革 ✓：当日先后定过 `4% / 20%` ✗、`5% / 25%` ✗、`2% / 30%` ✗
+      #       ⇒ **均已被本次覆盖** ✓）
+      #   · 语义 ✓：`盈利 < 2%` ✗ 不加仓（太薄 ✓）；
+      #             `2% ≤ 盈利 ≤ 50%` ✓ 允许加仓；
+      #             `盈利 > 50%` ✗ **不加仓**（★ 本次新增：**不追高** ✓，旧实现无上界 ✗）
+      #   · **含端点** ✓（`min ≤ 盈利 ≤ max` ✓；旧实现是 `≥ min` ✓，取向不变 ✓）
+      #   · **三策略共用** ✓（海龟 / 低位海龟 / 海龟plus ✓ ——
+      #     由 `turtle_strategy.TurtleStrategy` 统一解析 ✓ + `add_profit_ok()` 统一判定 ✓，
+      #     海龟plus 的 A1 **复用同一实现** ✓ ⇒ **不会父子漂移** ✗✓）
+      #   · ⚠️ `add_profit_max` 设 **0** ⇒ **不设上界** ✓（= 旧行为 ✓，供 A/B 对比 ✓）；
+      #     若 `max < min` ✗ ⇒ 启动时**告警 + 忽略上界** ✓（不静默 ✗、也不默默禁掉加仓 ✗）
+      #   · ★ **三层必须同步** ✗✓：本 yaml ✓ ↔ `timing_strategies.DEFAULT_ADD_PROFIT_MIN/MAX` ✓
+      #     ↔ 策略代码默认 ✓（只改一层会漂移 ✗ —— 即"批量回测与单次回测不一致"那个坑 ✓）
+      add_profit_max: 0.5
       add_profit_min: 0.02
       atr_period: 10
+      # ★★【2026-10-09 用户要求 ✓】**「买入点」盈利门槛 = 2%**（**仅海龟plus** ✓）★★
+      #   用户原话 ✓："**海龟plus的买入点**和之前保持一致，**2%即可**" ✓
+      #   · 适用范围 ✓：**空仓的「第二买点首仓」**（即"买入点" ✓）；
+      #   · ⚠️ 与 `add_profit_min/max`（**加仓**窗口 **2%~50%** ✓）**是两套口径** ✗✓
+      #     —— 旧实现里两者共用同一个 `add_profit_min` ✗ ⇒ 本次**刻意拆开** ✓；
+      #     ⚠️ 两者**数值当前都是 2%** ✗✓，但语义不同 ✓（买入点**无上界** ✗／加仓**有上界** ✓）；
+      #   · 语义 ✓：`盈利 ≥ 2%` ✓、**不设上界** ✓（= 改动前的旧口径 ✓，逐字一致 ✓）；
+      #   · 基准价 ✓：买入点 = 第一买点成交价（T+1 开盘 ✓，原口径不变 ✓）；
+      #     ⚠️ **加仓**时基准 = **持仓均价** ✓（两路口径见 `turtle_plus_strategy.py` ✓）；
+      #   · ⚠️ **海龟 / 低位海龟 不使用本键** ✗✓（它们**没有"第二买点"** ✓——
+      #     其买入点是唐奇安通道突破 ✓，与盈利门槛无关 ✓；其 `entry_profit_min` 恒为 `None` ✓）。
+      entry_profit_min: 0.02
       exit_atr: 2.0
       lookback_days: 5
       max_additions: 4
@@ -2958,6 +3013,97 @@ strategies:
       min_price: 1.0
       strategy_weight: 55
     support_method: ma20
+  # ★★【2026-10-19 用户要求 ✓】**低位企稳策略** ✗→✓ ★★
+  #   用户原话 ✓："近20日动量排名倒数前100名，出现低位企稳形态，包括5日内完成低位九转
+  #              或者3日内完成近30日内的第二个底分型形态" ✓
+  LowStabilizeStrategy:
+    color: '#10b981'
+    description: 近20日动量排名倒数前200名，且出现低位企稳形态（3日内完成低位九转，或当日完成近30日内的第二个底分型），且当日阳线并温和放量（≥20%）
+    display_name: 低位企稳策略
+    icon: 🌱
+    param_details:
+      momentum_window:
+        default: 20
+        description: 动量窗口（交易日）
+        display_name: 动量窗口(日)
+        group: 动量条件
+        max: 60
+        min: 5
+        type: int
+      momentum_rank_limit:
+        default: 200
+        description: 取动量排名**倒数**前 N 名
+        display_name: 倒数前 N 名
+        group: 动量条件
+        max: 2000
+        min: 10
+        type: int
+      td9_recent_bars:
+        default: 3
+        description: 最近 N 根内完成低位九转（buy_setup / buy_countdown 的 9 转）
+        display_name: 九转窗口(根)
+        group: 低位形态
+        max: 20
+        min: 1
+        type: int
+      fractal_lookback_days:
+        default: 30
+        description: 底分型的回看窗口（交易日）
+        display_name: 底分型回看(日)
+        group: 低位形态
+        max: 120
+        min: 10
+        type: int
+      fractal_recent_bars:
+        default: 0
+        description: 「最近那个底分型的确认根」距判定那根最多几根（0 = 必须当日完成）
+        display_name: 底分型完成窗口(根)
+        group: 低位形态
+        max: 10
+        min: 0
+        type: int
+      require_yang:
+        default: true
+        description: 当日必须是阳线（收盘 > 开盘）
+        display_name: 当日阳线
+        group: 企稳确认
+        type: bool
+      volume_growth_min:
+        default: 0.2
+        description: 温和放量：当日成交量 / 昨日 − 1 须 ≥ 本值（0.2 = 放量 20%）
+        display_name: 放量下限(比例)
+        group: 企稳确认
+        max: 5
+        min: 0
+        type: float
+      fractal_swing_window:
+        default: 1
+        description: 底分型定义：中间那根 low/high 须同时低于左右各 N 根
+        display_name: 底分型左右根数
+        group: 低位形态
+        max: 5
+        min: 1
+        type: int
+      min_data_len:
+        default: 40
+        description: 最少历史交易日（不足则不判；也是预加载窗口的强约束）
+        display_name: 最少数据长度(根)
+        group: 基础
+        max: 500
+        min: 10
+        type: int
+    params:
+      momentum_window: 20
+      momentum_rank_limit: 200
+      td9_recent_bars: 3
+      fractal_lookback_days: 30
+      fractal_recent_bars: 0
+      fractal_swing_window: 1
+      require_yang: true
+      volume_growth_min: 0.2
+      min_data_len: 40
+
+
 strategy_runner:
   check_interval: 60
   max_position_size: 0.1

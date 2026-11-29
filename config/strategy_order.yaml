@@ -107,3 +107,11 @@ strategy_order:
     name: OversoldReboundStrategy
     display_name: 超跌反弹策略
     description: 选股日收盘价低于近120日最高价50%（相对最高价腰斩）+ MACD底背离(必须) + 任一附加底部特征(底分型/低位九转/启明星)
+
+  # ★【2026-10-19 用户要求 ✓】低位企稳策略（order 36 ✓）
+  - order: 36
+    name: LowStabilizeStrategy
+    display_name: 低位企稳策略
+    description: 近20日动量排名倒数前200名，且出现低位企稳形态（3日内完成低位九转，或当日完成近30日内的第二个底分型），且当日阳线并温和放量（≥20%）
+
+

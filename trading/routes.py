@@ -34,7 +34,7 @@ def _load_turtle_params(timing_strategy: str) -> dict:
     【2026-09-23 合并】改为委托**唯一读取入口**：
         trading.timing_strategies.load_turtle_family_params
       · yaml 只保留**一个**海龟类配置块（`TurtleStrategy.params` ✓），海龟与海龟plus 共用 ✓；
-      · 低位海龟保持自身口径（1/6/12、无 MA20 过滤 ✓）；
+      · 低位海龟保持自身口径（★ 2026-10-19 起 **3/6/3** ✓、无 MA20 过滤 ✓）；
       · 读取失败退回代码默认 **10/5/10** ✓。
 
     历史问题（已消除 ✗→✓）：
@@ -181,12 +181,32 @@ def get_backtest_configs():
         except Exception as _e:
             logger.debug(f'yaml 回测配置覆盖失败（继续用 DB 值 ✓）: {_e}')
 
+        # ★★【2026-10-10 用户要求 ✓】**附带「条目式参数总览」** ✗→✓ ★★
+        #   用户原话 ✓①："**参数保存，展示不对**" ✓；②："我希望**按条目式清楚展示
+        #     各个参数的情况**。现在有点混乱" ✓。
+        #   根因 ✗✓：本接口只回 yaml 里**显式写过的键** ✗（`backtest_config_store`
+        #     按 `ALL_KEYS` 过滤 ✓）⇒ 实测 yaml 仅 22/39 键 ✓ ⇒ 其余 **17 键控件留空** ✗
+        #     而引擎里**都有内置默认值** ✓（`index_cap_high_adx`=25 / `high_min_days`=2 /
+        #     `low_adx`=18 / `ma_period`=20 / `adx_*` … ✓）⇒ 用户看到
+        #     "**面板空白、日志有值**"✗ ⇒ 无从判断到底按什么在跑 ✗。
+        #   ⇒ 增字段 `param_overview` ✓（**只读** ✓，含"生效值 + 来源"✓ 与
+        #     "未写进 yaml 的键清单"✓），由 `utils/backtest_param_overview` 统一构建 ✓
+        #     （值全部取自**引擎同一批解析器** ✓ ⇒ 不会"看着有值、跑起来另一个值"✗✓）。
+        #   ⚠️ **绝不因它失败而影响回填** ✗✓（纯展示 ✓ ⇒ 异常只记日志 ✓）。
+        _overview = None
+        try:
+            from utils.backtest_param_overview import build_overview
+            _overview = build_overview()
+        except Exception as _e:
+            logger.warning(f'构建参数总览失败 ✗（不影响回填 ✓）: {_e}')
+
         return jsonify({
             'success': True,
             'message': '获取回测配置列表成功',
             'data': {
                 'configs': configs,
-                'total_count': len(configs)
+                'total_count': len(configs),
+                'param_overview': _overview,
             }
         }), 200
     

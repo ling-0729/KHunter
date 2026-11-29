@@ -2,9 +2,16 @@
 海归策略实现
 基于唐奇安通道和ATR的趋势跟踪策略
 """
+import logging
+import math
+
 import pandas as pd
-from trading.timing_strategies import TimingStrategy, TimingResult
+from trading.timing_strategies import (DEFAULT_ADD_PROFIT_MAX,
+                                       DEFAULT_ADD_PROFIT_MIN, TimingResult,
+                                       TimingStrategy)
 from typing import Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 
 # 经典海龟配置（趋势跟踪，长周期）
@@ -91,11 +98,39 @@ class TurtleStrategy(TimingStrategy):
 
         # 【2026-09-23 口径统一】加仓参数改为**读配置** ✓（原实现在 get_timing_result 里硬编码 ✗，
         #   导致面板/配置文件改成任何值都不生效 ✗ —— 海龟plus 一直是读配置的 ✓，父子口径不一致 ✗）：
-        #     · add_profit_min：加仓盈利门槛（缺省 2% ✓，与海龟plus 同键同默认 ✓）
+        #     · add_profit_min：加仓盈利门槛**下限**（缺省 2% ✓，与海龟plus 同键同默认 ✓）
+        #     · add_profit_max：加仓盈利门槛**上限**（缺省 50% ✓；★ 2026-10-09 新增 ✓）
         #     · max_additions ：加仓次数上限（正整数=上限；0=不设限；缺省/None/非法=4 ✓）
         #   盈利基准恒为**实际持仓均价** `position['buy_price']` ✓
         #   （回测引擎 :868-871 与实盘运行器 :3499-3500 在加仓后都会把它更新为加权均价 ✓）
-        self.add_profit_min = self._to_float(self.config.get('add_profit_min'), 0.02)
+        #
+        # ★★【2026-10-10 用户要求 ✓】**加仓盈利门槛 = 窗口 [2%, 50%]** ✗→✓ ★★
+        #   用户原话 ✓（★ 当日经三次调整后的最终口径 ✓）："**加仓区间改为 2-50%**" ✓
+        #   ⇒ 语义 ✓：`profit < min` ✗ 不加仓；`min ≤ profit ≤ max` ✓ 允许加仓；
+        #     `profit > max` ✗ **不加仓**（★ 新增：**不追高** ✓）。
+        #   ⚠️ **含端点** ✗✓（`min ≤ p ≤ max` ✓，与旧实现的 `>= min` 同取向 ✓）。
+        #   ⚠️ 默认值取自 `timing_strategies` 的常量 ✓ ⇒ 与 yaml /
+        #     `TURTLE_DEFAULT_PARAMS` **同一真源** ✗✓（防"三层漂移"✗）。
+        self.add_profit_min = self._to_float(self.config.get('add_profit_min'),
+                                            DEFAULT_ADD_PROFIT_MIN)
+        self.add_profit_max = self._parse_add_profit_max(self.config.get('add_profit_max'))
+        # ⚠️ 配置自检 ✗✓：`max < min` ⇒ **窗口为空** ⇒ 会**静默永不加仓** ✗（很难排查 ✓）
+        #   ⇒ 告警 + **忽略该上限**（退回"只有下限"=旧行为 ✓ —— 不静默 ✗，也不默默禁掉加仓 ✗）
+        if (self.add_profit_max is not None
+                and self.add_profit_max < self.add_profit_min):
+            logger.warning(
+                f"【加仓窗口】add_profit_max({self.add_profit_max:.2%}) < "
+                f"add_profit_min({self.add_profit_min:.2%}) ⇒ **窗口为空** ✗ "
+                f"⇒ 已**忽略上限**（按\"只有下限\"执行 ✓，配置请复核 ✗）")
+            self.add_profit_max = None
+        # ★【2026-10-09 用户要求 ✓】**「买入点」盈利门槛**（**仅海龟plus 用** ✓）
+        #   用户原话 ✓："**海龟plus的买入点**和之前保持一致，**2%即可**" ✓
+        #   ⚠️ 海龟 / 低位海龟 **没有"第二买点"** ✗（其买入点 = 唐奇安通道突破 ✓，
+        #     与盈利门槛无关 ✓）⇒ 此处**显式置 `None`** ✓：
+        #     · 属性恒存在 ⇒ 日志自证时不会"取不到"✗；
+        #     · `None` 语义 = "**本策略无此口径**" ✓，**不是读取失败** ✗。
+        #   ⇒ 由子类 `TurtlePlusStrategy` 覆盖为真实值（缺省 2% ✓）。
+        self.entry_profit_min = None
         self.max_additions = self._parse_max_additions(self.config.get('max_additions'))
 
         # 向后兼容旧参数名
@@ -130,6 +165,61 @@ class TurtleStrategy(TimingStrategy):
         except (TypeError, ValueError):
             return 4
         return n if n > 0 else None
+
+    @staticmethod
+    def _parse_add_profit_max(value) -> Optional[float]:
+        """★【2026-10-09 用户要求 ✓】**解析加仓盈利门槛上限** ✓（**海龟 / 低位海龟 / 海龟plus 共用** ✓）
+
+        用户原话 ✓（★ 当日经三次调整后的最终口径 ✓）："**加仓区间改为 2-50%**" ✓
+
+        - 正数           → 该上限（如 `0.50` = 50% ✓）
+        - 0 / 负数       → `None`（**不设上限** ✓ = 旧行为 ✓，供 A/B 对比 ✓）
+        - 缺省/None/''/非法 → `DEFAULT_ADD_PROFIT_MAX`（**0.50** ✓ = 用户口径 ✓）
+
+        ⚠️ `0` 表示"**不限制**"而非"0%"✗✓ —— 与同族 `max_additions`（`0` = 不设限 ✓）
+          取向一致 ✓；且"盈利上限 0%"本身无意义 ✓。
+
+        Returns:
+            上限比例（如 0.20）；`None` 表示不设上限
+        """
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return DEFAULT_ADD_PROFIT_MAX
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return DEFAULT_ADD_PROFIT_MAX
+        if not math.isfinite(v):
+            return DEFAULT_ADD_PROFIT_MAX
+        return v if v > 0 else None
+
+    def add_profit_ok(self, profit_ratio: float) -> tuple:
+        """★【2026-10-09 ✓】**加仓盈利窗口判定** ✓ —— **唯一实现** ✓（纯函数 ✓ 可单测 ✓）
+
+        窗口 ✓：`add_profit_min ≤ profit_ratio ≤ add_profit_max` ✓（**含端点** ✓）；
+        `add_profit_max is None` ⇒ **无上限** ✓（旧行为 ✓）。
+
+        ⚠️ 为什么抽出来 ✗✓：海龟（`get_timing_result` 加仓分支）与海龟plus
+          （`_check_add_entry` 的 A1 ✓）**必须同口径** ✗✓ —— 抄两遍必然漂移 ✗
+          （本项目历史上"父子口径不一致"✗ 就是这么来的 ✓）。
+
+        Returns:
+            `(是否放行, 不放行的人话原因)` ✓ —— 原因为 `''` 表示放行 ✓
+            （**归因必须精确** ✓：是"盈利太薄"还是"涨太多"要能一眼分辨 ✓）
+        """
+        try:
+            p = float(profit_ratio)
+        except (TypeError, ValueError):
+            return False, '盈利比例不可用'
+        if p < self.add_profit_min:
+            return False, (f'盈利 {p * 100:.2f}% < **下界** '
+                           f'{self.add_profit_min * 100:.2f}% ✗')
+        if self.add_profit_max is not None and p > self.add_profit_max:
+            # ⚠️ 措辞**刻意用"上界"而非"上限"** ✗✓：海龟plus 的"加仓次数上限"用的是
+            #   "上限"二字 ✓，而一致性测试按 `'上限' in reason` 归类 ⇒ 若此处也用"上限"✗
+            #   会把"盈利超界"误归为"次数用尽"✗（口径混淆 ✓）。
+            return False, (f'盈利 {p * 100:.2f}% > **上界** '
+                           f'{self.add_profit_max * 100:.2f}% ✗（**不追高** ✓）')
+        return True, ''
 
     def calculate_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
         """计算海归策略所需指标
@@ -335,16 +425,28 @@ class TurtleStrategy(TimingStrategy):
             # 【2026-09-23 口径统一】两处硬编码改为**读配置** ✓：
             #   ① 加仓上限：`max_additions = 4` ✗ → `self.max_additions` ✓
             #      （正整数=上限；0=不设限；缺省/非法=4 ✓，与海龟plus 同一解析器 ✓）
-            #   ② 盈利门槛：`profit_ratio > 0.02` ✗ → `>= self.add_profit_min` ✓（缺省 0.02 ✓）
+            #   ② 盈利门槛：`profit_ratio > 0.02` ✗ → **窗口** `[min, max]` ✓（缺省 4%~20% ✓）
             #      · 口径 = **实际盈利** ✓：基准恒为 `entry_price = position['buy_price']`
             #        （**持仓加权均价** ✓，回测/实盘加仓后均会更新 ✓），与海龟plus 一致 ✓
-            #      · 边界由 `>` 统一为 `>=` ✓（恰好等于门槛时两策略结论一致 ✓）
+            #      · ★★【2026-10-10 用户要求 ✓】**窗口改为 2% ~ 50%** ✗→✓
+            #        用户原话 ✓（最终口径 ✓）："**加仓区间改为 2-50%**" ✓
+            #        ⚠️ `profit < 2%` ✗ 不加仓（太薄 ✓）；`profit > 50%` ✗ **不加仓**
+            #          （★ 本次新增：**不追高** ✓）。
+            #      · 判定**统一走 `self.add_profit_ok(...)`** ✗✓ —— 与海龟plus 的 A1
+            #        **同一实现** ✓（刻意不各写一份 ✗：本项目历史上"父子口径漂移"✗
+            #        就是这么来的 ✓）；含端点 ✓（`min ≤ p ≤ max` ✓，保持旧 `>= min` 取向 ✓）
             max_additions = self.max_additions
             if max_additions is None or add_count < max_additions:
                 # 检查持仓盈利状态（按**实际持仓均价**衡量 ✓），用信号日收盘价
                 signal_close = signal_bar['close']
                 profit_ratio = (signal_close - entry_price) / entry_price if entry_price > 0 else 0
-                if profit_ratio >= self.add_profit_min:  # 盈利达门槛（可配置 ✓）
+                _prof_ok, _prof_why = self.add_profit_ok(profit_ratio)
+                if not _prof_ok:
+                    # ★ 留痕 ✓（本仓库惯例：**不给信号要能查到原因** ✗✓ ——
+                    #   否则"改完加仓变少"只能靠猜 ✗）
+                    result.indicators['add_skip_reason'] = (
+                        f'加仓盈利窗口未通过：{_prof_why}')
+                if _prof_ok:
                     # last_add_price 可能为空(None/0)：首次加仓以入场价为基准，
                     # 故缺失时回退 entry_price（避免 None + float 抛 TypeError）
                     last_add_price = position.get('last_add_price') or entry_price

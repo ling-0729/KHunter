@@ -73,7 +73,12 @@ def _update_regime_progress(done_days: int, total_days: int, current_date) -> No
     })
 
 
-def _short_regime(regime: str) -> str:
+def _removed_short_regime_20261009(regime: str) -> str:
+    """（**已退役** ✗✓ —— 旧"即时档简写"（`_short_regime` ✗），仅备查 ✓）
+
+    ⚠️【2026-10-09 REQ-2026-009 ✓】新判据**按日判定** ✓（档位即判据结果 ✓）
+      ⇒ "即时档 vs 生效档"的对比**不再存在** ✗ ⇒ 本函数**无调用方** ✗✓。
+    """
     """档位文案；兼容旧的 '强度·方向' 写法（'震荡·多头' → '震荡'）"""
     r = str(regime or '')
     if not r:
@@ -82,16 +87,18 @@ def _short_regime(regime: str) -> str:
 
 
 def _adx_detail(rec: Dict) -> Dict:
-    """ADX 记录 + 其对应的即时 regime（供日志展示"分数+regime"）"""
+    """ADX 记录（供日志展示"近 5 日 ADX"✓）
+
+    ★【2026-10-09 REQ-2026-009 ✓】原先此处调 `RegimeRouter.classify(adx)` 标"即时档" ✗
+      —— 该函数**已随旧判据整体删除** ✗✓；且新判据（大盘 ADX 三档 ✓）**本就按日判定** ✓，
+      再拼一份"即时档"只会与 `regime_log.rule_id`（**真实判据** ✓）重复 ✗
+      ⇒ 本处**只保留 ADX 数值** ✓（档位/判据请看 `regime_log` 的 `tag`/`rule_id` ✓）。
+    """
     try:
-        adx = rec.get('adx')
-        return {
-            'date': str(rec.get('trade_date') or ''),
-            'adx': adx,
-            'regime': RegimeRouter.classify(adx, rec.get('plus_di'), rec.get('minus_di')),
-        }
+        return {'date': str(rec.get('trade_date') or ''),
+                'adx': rec.get('adx')}
     except Exception:
-        return {'date': '', 'adx': None, 'regime': ''}
+        return {'date': '', 'adx': None}
 
 
 def _end_regime_progress(message: str, ok: bool = True) -> None:
@@ -161,11 +168,17 @@ class RegimeBacktestEngine(BacktestEngine):
             'date': key,
             'signal_date': str(sig),
             'regime': d.regime,
-            'raw_regime': d.raw_regime,
+            # ★★【2026-10-09 REQ-2026-009 ✓】**判据自证** ✓（**取代旧 `raw_regime`** ✗✓）★★
+            'tag': d.tag,                 # 判据名（规则1 / 规则2 / 兜底 ✓）
+            'rule_id': d.rule_id,         # 'high' / 'low' / 'other'（**唯一判档凭据** ✓）
+            'rule': d.rule,               # 中文归因 ✓（如"只连续 1 天"✗）
+            'adx': d.adx,                 # 判据用的 ADX（T-1 ✓）
+            'dir': d.dir,                 # 判据用的方向（T-1 ✓）
+            'error': d.error,             # 非空 ⇒ 缺数据 ⇒ 兜底 ✓
             'confirm_count': d.confirm_count,
             'selector': d.selector_strategy,
             'timing': d.timing_strategy,
-            'position': d.position_ratio,
+            'position': d.position_ratio,  # ★ **配置值** ✓（**不受规则 cap 影响** ✗）
             'source': d.source,
             'adx5': [_adx_detail(r) for r in (_adx5 or [])],
         })
@@ -175,74 +188,22 @@ class RegimeBacktestEngine(BacktestEngine):
     # ★【2026-09-27】**路由器预热** ✓ —— 消除"**档位依赖回测起点**"✗
     # ------------------------------------------------------------------
     def _warmup_router(self, start_date, dates: Optional[List] = None) -> int:
-        """把路由器状态机推进到 `start_date` 之前 ✓ —— **逐日回放全历史** ✓
+        """**no-op** ✓（保留仅为兼容调用方/入口 ✓ —— **判档已无状态，无需预热** ✗✓）
 
-        背景 ✗✓（**实测** ✓，用户报 `2025-05-06` ✗）：
-          `RegimeRouter.decide()` 是**逐日推进** ✓ —— `band`（**迟滞** ✓）与
-          `dir`（**两日同向** ✓）都是**路径依赖** ✗；
-          而本引擎此前只对 `[start_date, end_date]` 调 `decide` ✗
-          ⇒ **回测起点一变，同一天的档位就变** ✗✗（实测同一日 `2025-05-06` ✓：
-          起点早/晚分别得「震荡」与「明确」✗ ⇒ 仓位 `0.0` vs `1.0` ✗）。
-
-        ★ **2026-09-28 简化** ✓：原"**锚点法**"（只回放「起点前最近一次 `adx > 40`」起 ✓）
-          **已移除** ✗✓ —— 它依赖降温机制的 `fell_from_high` 标志 ✓，
-          而**降温已整体移除** ✗ ⇒ 锚点**不再成立** ✗ ⇒ 回到
-          「**数据起点 → 起点前一日**」的**全量逐日回放** ✓（最稳 ✓；~1600 日 ✓ 秒级 ✓）。
-
-        做法 ✓：`reset_state()` 清零 ✓ → 对预热序列逐日调
-        `self._router.decide(d, persist=True, verbose=False)` ✓
-        （`persist=True` 是**必须**的 ✗：状态逐日累积 ✓；不落状态则次日 `prev_adx` 丢失 ✗
-         ⇒ 迟滞与"两日同向"全失效 ✗）。
-
-        ⚠️ 直接调 `self._router` ✓、**不走** `self._decide` ✗ ⇒ 预热**不写**
-        `regime_log` / `_decision_cache` ✗（不进回测统计 ✓）。
-
-        ⚠️ 必在**主循环之前** ✓（首日 `_decide` 就要用到已对齐的状态 ✓）；
-        路由器为 `in_memory=True` ✓（见 `__init__` ✓）⇒ 预热**不碰**实盘状态文件 ✓。
-
-        Args:
-            start_date: 回测开始日 ✓（`YYYYMMDD` / `YYYY-MM-DD` 均可 ✓）
-            dates: 预热日期序列 ✓（**测试注入** ✓）；`None` ⇒ 自动取**全部**历史 ✓
+        ★★【2026-10-09 REQ-2026-009 ✓】**预热整体退役** ✗→✓ ★★
+        ⚠️ 为什么不再需要 ✗✓（设计说明书 §3.4／§5-A4 ✓）：
+          旧判据 `band`（迟滞 ✗）/ `dir`（两日同向 ✗）是**逐日递推**的 ✗
+          ⇒ 才有"**同一天档位随回测起点而变**"✗（用户 2026-09-27 实测 ✓）
+          ⇒ 才需要把状态回放到起点之前 ✓；
+          **新判据**（大盘 ADX 三档 ✓）**逐日独立可判** ✓ ——
+          规则1 的"连续 ≥2 天 + 门槛日递增"由**数据回溯**得出 ✓、规则2 的 MA20 同理 ✓
+          ⇒ **结果与起点无关** ✓ ⇒ 预热**失去意义** ✗✓。
+        ⚠️ 签名与返回值**保持不变** ✓（永远返回 0 ✓）—— 调用方无需改动 ✓。
 
         Returns:
-            预热天数 ✓（0 = 未预热 ✗；**任何异常也返回 0** ✓ —— 绝不阻断回测 ✓）
+            **0** ✓（永远 ✓ —— 不再回放任何历史 ✓）
         """
-        def _norm(x) -> str:
-            return str(x or '').replace('-', '')[:8]
-
-        try:
-            self._router.reset_state()
-            if not getattr(self._router, 'enabled', False):
-                return 0
-            start = _norm(start_date)
-            if dates is None:
-                prev = ''
-                try:
-                    prev = _norm(self._get_previous_trading_day(start_date))
-                except Exception:
-                    prev = ''
-                from trading.market_index_adx_dao import MarketIndexADXDAO
-                # ⚠️ 取库方式**必须**与 `RegimeRouter._read_adx` 一致 ✓：
-                #   父类 `BacktestEngine` **不暴露** `self.db` ✗（实测 `AttributeError` ✗
-                #   ⇒ 被本函数兜底吃掉 ⇒ **静默"零预热"** ✗✗）⇒ 用 `getattr` 兜底到全局库 ✓。
-                _db = getattr(self, 'db', None)
-                rows = MarketIndexADXDAO(_db).query_range(
-                    '19000101', prev or start, self._router.index_code) or []
-                # ★【2026-09-28】锚点法已移除 ✓ ⇒ 回放**全部**候选日 ✓
-                dates = [r.get('trade_date') for r in rows]
-            seq = [d for d in (_norm(x) for x in (dates or [])) if d and d < start]
-            for d in seq:
-                # ★ 预热**关掉**逐日「判定依据」明细 ✗（上千日会刷屏 ✗）
-                self._router.decide(d, persist=True, verbose=False)
-            if seq:
-                logger.info(f'[RegimeEngine] 路由器预热 ✓ {len(seq)} 日 '
-                            f'（{seq[0]} ~ {seq[-1]}）⇒ 起点 {start} 状态已对齐 ✓'
-                            f'（`band` **迟滞** ✓ 与 `dir` **两日同向** ✓ 都是'
-                            f'**路径依赖** ✗ ⇒ 不预热会与全历史重放不一致 ✗）')
-            return len(seq)
-        except Exception as e:
-            logger.warning(f'[RegimeEngine] 路由器预热失败（按不预热继续 ✓）: {e}')
-            return 0
+        return 0
 
     # ------------------------------------------------------------------
     # 内部：选股策略同一性判断（用于决定风格切换时是否清池）
@@ -621,29 +582,23 @@ class RegimeBacktestEngine(BacktestEngine):
                 _adx5 = [x for x in (_rec.get('adx5') or []) if x.get('adx') is not None]
                 if _adx5:
                     # 每个 ADX 值后标注其即时 regime（如 18.3(震荡·多)）
-                    _adx_txt = '/'.join(
-                        f"{float(x['adx']):.1f}({_short_regime(x.get('regime'))})"
-                        for x in _adx5)
+                    # ★【2026-10-09 ✓】不再拼"即时档"✗（新判据按日 ✓，见 `regime_log.rule_id` ✓）
+                    _adx_txt = '/'.join(f"{float(x['adx']):.1f}" for x in _adx5)
                     _adx_avg = f"{sum(float(x['adx']) for x in _adx5) / len(_adx5):.1f}"
                 else:
                     _adx_txt, _adx_avg = '无数据', '—'
-                # 生效档 ≠ 即时档时，给出原因：
-                #   确认计数已满却仍未切换 → 卡在缓冲带内（未越阈）
-                #   计数未满              → 仍在等待连续确认（仅 confirm_days>1 时出现）
-                _raw = str(_rec.get('raw_regime') or '')
-                _smooth_txt = ''
-                if _raw and _dec.regime and _raw != _dec.regime:
-                    _cd = self._router.confirm_days
-                    _cnt = int(_rec.get('confirm_count') or 0)
-                    if _cnt >= _cd:
-                        _smooth_txt = f" | 即时={_raw}（缓冲带内，未越阈）"
-                    else:
-                        _smooth_txt = f" | 即时={_raw}（确认 {_cnt}/{_cd}）"
+                # ★★【2026-10-09 REQ-2026-009 ✓】日报改为**判据自证** ✗→✓
+                #   （旧"即时档 vs 生效档 + 缓冲带原因"✗ 已随旧判据删除 ✗✓ ——
+                #     新判据**按日判定** ✓，档位即判据结果 ✓，不存在"平滑/迟滞"差 ✓）
                 logger.info(
                     f"【自适应】{current_date} | 信号日={_rec.get('signal_date', '—')} "
-                    f"| regime={_dec.regime or ('未生效(' + _dec.source + ')')}"
-                    f"{_smooth_txt} "
-                    f"| 选股={'空仓(结果置0)' if _dec.no_selection else (day_strategy or '—')} "
+                    f"| 档位={_dec.regime or ('未生效(' + _dec.source + ')')}"
+                    f"（{_rec.get('tag') or _dec.tag or '—'} ✓）"
+                    f"| ADX={_rec.get('adx') if _rec.get('adx') is not None else '—'}"
+                    f" dir={_rec.get('dir') or '—'}"
+                    + (f" | 归因={_rec.get('rule')}" if _rec.get('rule') else '')
+                    + (f" | 数据={_rec.get('error')}⇒兜底" if _rec.get('error') else '')
+                    + f" | 选股={'空仓(结果置0)' if _dec.no_selection else (day_strategy or '—')} "
                     f"| 择时={self.timing_strategy_name or '—'} "
                     f"| 仓位={self._regime_ratio:.0%} "
                     f"| 买入={_buy_mode} "
@@ -799,24 +754,42 @@ class RegimeBacktestEngine(BacktestEngine):
                                                day_strategy or strategy_name)
 
                 logger.info(f"\n当前可买股票池数量: {len(self.buy_candidate_pool)} (新增 {new_added} 只)")
-                if self.buy_candidate_pool:
-                    logger.info("可买股票池详情:")
-                    for i, candidate in enumerate(self.buy_candidate_pool):
-                        stock = candidate['stock']
-                        added_date = candidate['added_date']
-                        support_level = candidate.get('support_level', 0.0)
-                        support_method = candidate.get('support_method', 'unknown')
-                        score = stock.get('score', 'N/A')
-                        support_info = (f"，支撑位={support_level:.2f}({support_method})"
-                                        if support_level > 0 else "，支撑位=未计算")
-                        logger.info(f"  {i+1}. {stock['stock_code']} {stock['stock_name']}: 加入日期={added_date}，评分={score}{support_info}")
+                # ★【2026-10-08 用户要求 ✓】原**平铺**清单已**移走** ✗→✓
+                #   用户原话 ✓："**股票池应该显示排序后的股票池，请显著标明持仓股在最前面，
+                #     请参考回测的格式，保持一致**" ✓
+                #   ⚠️ 原先不但格式是平铺 ✗，更糟的是它打印的是 `self.buy_candidate_pool`
+                #     **在排序之前** ✗ ⇒ 显示的是**未排序**池 ✗（与父类 `BacktestEngine`
+                #     也不一致 ✗）⇒ 现统一挪到下方"池排序"之后 ✓ + 用唯一实现 ✓。
+
                 remaining_candidates = []
                 today_bought_stocks = set()
 
-                pool_iter = (reversed(self.buy_candidate_pool) if reverse_pool_order
-                             else self.buy_candidate_pool)
-                if reverse_pool_order:
-                    logger.info("买入顺序：倒序处理（新加入股票优先）")
+                # ---------- ★【2026-10-08 用户需求 ✓ REQ-2026-008】**池排序** ✗→✓ ----------
+                #   ⚠️ **与父类 `BacktestEngine` 逐字同口径** ✓（同一 `rank_pool` ✓ ⇒ 两套
+                #     回测结果**可比** ✓；`pool_order=added_asc` ⇒ 与改造前逐笔一致 ✓）。
+                from trading.pool_ranker import (
+                    describe_diag_suffix as _describe_diag_suffix,
+                    describe_order as _describe_order,
+                    format_pool_listing as _format_pool_listing,
+                    rank_pool, resolve_pool_order)
+                _pool_order = resolve_pool_order(config, engine_config)
+                _rank_diag = {}
+                _holding_codes = {str(p.get('stock_code')) for p in (positions or [])
+                                  if p.get('stock_code')}
+                pool_iter = rank_pool(self.buy_candidate_pool, current_date,
+                                      holding_codes=_holding_codes,
+                                      config=config, engine_config=engine_config,
+                                      kline_map=self.stock_filtered_cache,
+                                      diag=_rank_diag)
+                logger.info(f"买入顺序：{_pool_order} —— {_describe_order(_pool_order)}"
+                            + _describe_diag_suffix(_rank_diag, _pool_order))
+                if _rank_diag.get('degraded'):
+                    logger.warning(f"【池排序】降级 ✓：{_rank_diag['degraded']}")
+                # ★【2026-10-08 用户要求 ✓】清单：**排序之后**打印 ✓ + 与父类/实盘同一实现 ✓
+                if self.buy_candidate_pool:
+                    for _line in _format_pool_listing(pool_iter, _pool_order, _rank_diag,
+                                                      _holding_codes):
+                        logger.info(_line)
 
                 for candidate in pool_iter:
                     stock = candidate['stock']
@@ -958,8 +931,12 @@ class RegimeBacktestEngine(BacktestEngine):
                     #   口径 ✓：**与普通回测逐字同口径** ✗✓（照抄 `backtest_engine.py` 同一块 ✓）：
                     #     · **仅约束开新仓** ✗✓（整块在 `existing_pos is None` 内 ✓，加仓不受限 ✓）；
                     #     · 判据来自**大盘指数 ADX**（`market_index_adx` ✓，只用 **T-1** ✓ 防前视 ✓）；
-                    #     · 规则 ✓：`ADX>25 ∧ dir上升 ⇒ 100%` ✓ / `ADX<18 ∧ dir上升 ⇒ 50%` ✓ /
-                    #       **其他 ⇒ 0% ⇒ 不允许开仓** ✓；**持仓 ≥ 上限 ⇒ 停开新仓** ✓。
+                    #     · 规则 ✓：`ADX>25` **连续 ≥2 天**（★ 门槛日须抬升 ✓，之后只 `>25 ∧ 上升` ✓）
+                    #       ∧ `dir上升 ⇒ 100%` ✓ /
+                    #       `ADX<18 ∧ dir上升 ⇒ 50%` ✓ /
+                    #       **其他 ⇒ 0% ⇒ 不允许开仓** ✓；**持仓 ≥ 上限 ⇒ 停开新仓** ✓
+                    #       ★【2026-10-08 用户要求 ✓】规则1 的"连续 ≥2 天"✓ 由**同一实现**
+                    #         （`index_adx_filter` ✓）承担 ⇒ 与普通回测/实盘**不可能分叉** ✓。
                     #   ⚠️ 与档位系数的**关系** ✓：两者**独立叠加** ✓（档位系数管"**总仓位目标**" ✓；
                     #     本闸门管"**大盘状态是否允许开新仓**"✗）⇒ 任一不过 ⇒ 不开新仓 ✓。
                     # ★【2026-10-07 审计修复 ✓】大盘与个股**共用**这份被钉死的 cfg ✓
@@ -1009,6 +986,45 @@ class RegimeBacktestEngine(BacktestEngine):
                         from trading.stock_adx_filter import format_gate_result
                         logger.info(f"【ADX 闸门】{current_date} {stock_code} "
                                     f"{stock['stock_name']}: {format_gate_result(adx_gate)}")
+
+                    # ---------- ★【2026-10-08 晚 用户口径 ✓】「高位九转」过滤
+                    #   —— **首仓 + 加仓 一律拦** ✗✓（与父类 `BacktestEngine` **逐字同口径** ✓）
+                    #   用户原话 ✓："**九转拦截仍然改回买入均拦截，包括加仓**" ✓
+                    #   ⚠️ 位置 ✓：与 ADX 闸门**同级** ✓（`if existing_pos is None:` **之外** ✓）
+                    #     ⇒ **加仓也过闸** ✓（原先被挪进首仓块内 ✗ ⇒ 已改回 ✓）；
+                    #   ⚠️ 时点 ✓：`_gate_cfg` ✓（与大盘档位/ADX 同一根 ✓）。
+                    from trading.td9_filter import (format_td9_gate_result, high_td9_gate,
+                                                    is_high_td9_filter_enabled,
+                                                    resolve_td9_use_signal_day)
+                    if is_high_td9_filter_enabled(_gate_cfg):
+                        _td9 = high_td9_gate(
+                            df_to_date, stock_code, _gate_cfg,
+                            include_signal_day=resolve_td9_use_signal_day(_gate_cfg))
+                        if not _td9['passed']:
+                            logger.info(f"【未买入】{stock_code} {stock['stock_name']}: "
+                                        f"{format_td9_gate_result(_td9)}")
+                            remaining_candidates.append(candidate)
+                            continue
+                        logger.info(f"【九转闸门】{current_date} {stock_code} "
+                                    f"{stock['stock_name']}: {format_td9_gate_result(_td9)}")
+
+                    # ---------- ★★【2026-10-10 用户要求 ✓】**拥挤度停买**（分位 **> 96%** ✓）
+                    #   —— **首仓 + 加仓 一律拦** ✗✓（与父类 `BacktestEngine` **逐字同口径** ✓）----------
+                    #   用户原话 ✓："某板块拥挤度**>96**时，**停止买入**对应板块标的。" ✓
+                    #   ⚠️ 自适应回测有**自己的买入循环副本** ✗✓ ⇒ 必须在此**也接一处** ✓
+                    #     （卖出侧走继承 ✓ 无需重复 ✓ —— 见 `_process_sell` ✓）；
+                    #   ⚠️ 时点 ✓：`_gate_cfg` ✓（与大盘档位 / ADX / 九转 同一根 ✓ ⇒ 防前视 ✓）。
+                    from trading.index_adx_filter import (
+                        board_crowding_stop_buy as _crowd_buy,
+                        format_board_crowding_result as _fmt_crowd)
+                    _cbuy = _crowd_buy(stock_code, current_date, _gate_cfg)
+                    if _cbuy['blocked']:
+                        logger.info(f"【未买入】{current_date} {stock_code} "
+                                    f"{stock['stock_name']}: {_fmt_crowd(_cbuy)}")
+                        remaining_candidates.append(candidate)
+                        continue
+                    logger.info(f"【拥挤度·买】{current_date} {stock_code} "
+                                f"{stock['stock_name']}: {_fmt_crowd(_cbuy)}")
 
                     if not self._has_trading_data_on_date(stock_code, current_date):
                         logger.info(f"【未买入】{stock_code} {stock['stock_name']}: 当日{current_date}无行情数据（停牌/退市），跳过")
@@ -1249,20 +1265,31 @@ class RegimeBacktestEngine(BacktestEngine):
                 logger.info(f"处理后可买股票池数量: {len(self.buy_candidate_pool)}")
 
                 # 当日总资产
+                # ★★【2026-10-10 用户要求 ✓】**日终估值改用「当日收盘」** ✗→✓ ★★
+                #   用户原话 ✓："**作为 1 月 9 日的最后结算持仓，应该展示 1 月 9 日的
+                #     收盘价更合适**" ✓。
+                #   ⚠️ 自适应引擎有**自己的循环副本** ✗✓ ⇒ 必须与父类
+                #     `BacktestEngine` **逐字同口径** ✓（本块原先也是 T−1 ✗）。
+                #   ★ **不是未来函数** ✗✓：本块在**当日买卖处理完之后**跑 ✓（纯事后估值 ✗，
+                #     决策/成交口径未动 ✗ —— 信号日 T−1 ✓、成交 T 日开盘 ✓）。
+                #   ★【2026-10-10 用户补充 ✓】**只影响展示/估值 ✓**，且
+                #     **与次日卖出口径一致** ✓：次日卖出判定用的信号价 = 前一交易日收盘
+                #     = **D 收盘** ✓ ⇒ 与本块展示价**同一个数** ✓（可逐字对账 ✓）。
+                #   ⚠️ 会让净值曲线/绩效指标发生（更准的）变化 ✗✓；历史结果不可逐位对比 ✗。
+                #   ⚠️ 当日无收盘（停牌 ✓）⇒ 内部退到最近有效收盘 ✓ ⇒ 再退 `buy_price` ✓。
                 total_assets = current_capital
                 position_details = []
-                prev_trading_day = self._get_previous_trading_day(current_date)
-                prev_day_str = (prev_trading_day.strftime('%Y-%m-%d')
-                                if prev_trading_day else current_date)
+                current_date_str = (current_date.strftime('%Y-%m-%d')
+                                    if hasattr(current_date, 'strftime') else str(current_date))
                 for position in positions:
                     current_price = self._get_stock_price(
-                        position['stock_code'], prev_trading_day, 'close')
+                        position['stock_code'], current_date, 'close')
                     if current_price is None or current_price <= 0:
                         current_price = position['buy_price']
                     position_value = current_price * position['quantity']
                     total_assets += position_value
                     buy_date_str = position['buy_date'].strftime('%Y-%m-%d')
-                    trading_days = self._get_trading_dates(buy_date_str, prev_day_str)
+                    trading_days = self._get_trading_dates(buy_date_str, current_date_str)
                     hold_days = len(trading_days) - 1 if len(trading_days) > 0 else 0
                     position_details.append({
                         'code': position['stock_code'],
@@ -1291,13 +1318,14 @@ class RegimeBacktestEngine(BacktestEngine):
                 dates.append(current_date)
 
             # 结束结算
+            # ★★【2026-10-10 用户要求 ✓】改用**终点当日**收盘 ✗→✓（与父类逐字同口径 ✓；
+            #   原为 T−1 ✗ ⇒ `final_capital` 会停在倒数第二天 ✗ 且与曲线末点不一致 ✗）
             if positions:
                 logger.info("计算剩余持仓市值")
                 final_date = date_range[-1]
-                prev_trading_day = self._get_previous_trading_day(final_date)
                 for position in positions:
                     current_price = self._get_stock_price(
-                        position['stock_code'], prev_trading_day, 'close')
+                        position['stock_code'], final_date, 'close')
                     if current_price is None or current_price <= 0:
                         current_price = position['buy_price']
                     current_value = current_price * position['quantity']
