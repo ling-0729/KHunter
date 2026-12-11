@@ -319,7 +319,9 @@ backtest:
   #   区间左闭右开 [min,max)；min/max 留空 = 无界；dir=both_up|adx_down_index_up|any；
   #   ma=above_ma|none；ratio 0.5 = 50%
   index_cap_v22_r5_min: 25
-  # index_cap_v22_r5_max: ''            # 空 = +∞
+  # ★【2026-12-10 用户口径】规则3 上界 = **45（不含）** ⇒ ADX≥45 落「其他档」0%（与规则1 上界对齐）
+  #   恢复无上限：把本行值写成 `''` 即可，区间回到 [25, +∞)
+  index_cap_v22_r5_max: 45
   index_cap_v22_r5_dir: "adx_down_index_up"
   index_cap_v22_r5_ma: "none"
   index_cap_v22_r5_ratio: 0.7

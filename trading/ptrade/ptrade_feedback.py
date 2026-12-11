@@ -167,6 +167,129 @@ class PTradeFeedbackHandler:
 
     # ========== 文件检查 ==========
 
+    #: ★【2026-12-10 用户口径 ✓】PTrade「盘后导出」命名说明
+    #:   盘后（某时点之后）导出 ⇒ 文件名 = **下一个交易日** ✓；盘前/盘中 ⇒ = 当日 ✓
+    #:   ⇒ 不能按文件名认日期 ✗，改按「**数据归属日期**」= min(文件名日期, mtime 日期) ✓
+    #:   （详见 `resolve_feedback_date` / `_collect_feedback_sets` ✓）
+
+    def resolve_feedback_date(self, date_str: str) -> Optional[str]:
+        """把「工作日期」映射到**该用哪一份反馈文件** ✓（按「数据归属日期」判定，**不动文件**）
+
+        背景 ✓（2026-12-10 用户口径）：
+          「ptrade 在某个时间之前导出文件命名是当日，但过了某个时间是下一个交易日。」
+          「ptrade 会继续导出下一日文件，请重新考虑完整方案。」✓
+
+        ⇒ 两件事必须同时成立 ✗→✓：
+          ① 当天要能读到**当日收盘**那份（盘后导出时它叫「次日」）✓；
+          ② **次日不能把这份旧内容当成自己的新数据** ✓。
+
+        ★ 方案：**按文件「数据归属日期」解析，绝不改名** ✓
+          `归属日期 = min(文件名日期, 文件 mtime 日期)` ✓
+          · 盘后提前导出 ⇒ 文件名 = 次日、mtime = 当日 ⇒ 归属 **当日** ✓（内容确实是当日收盘 ✓）；
+          · 次日盘前/盘中导出 ⇒ 文件名 = 当日、mtime = 当日 ⇒ 归属 当日 ✓；
+          · PTrade **继续导出**（同名覆盖 / 每天再导出下一日）⇒ mtime 随之更新 ✓，
+            归属日期自动跟着走 ✓ —— 不需要改 PTrade 的任何文件 ✓，也不存在与它抢文件 ✗。
+
+          ⚠️ 为什么改名方案不成立 ✗（用户 2026-12-10 指出 ✓）：PTrade 会继续导出下一日文件
+          ⇒ 改完名它又写回来 ✗；改名还可能撞上文件占用而失败 ✗；且动了用户的原始导出目录 ✗。
+          本方案对 PTrade 目录**只读** ✓（幂等、可重复调用、无竞争 ✓）。
+
+        选择顺序 ✓：
+          归属 == 工作日期 ⇒ 取其中 **mtime 最新**的一份（同一天多次导出以最新为准 ✓）；
+          否则 ⇒ `None`（调用方照旧报错 ✓）
+
+          ⚠️ **绝不回退到「归属 > 工作日」的文件** ✗（那是**明天的数据** ⇒ 前视 ✗）：
+            用户说的「当日没有就试下一交易日」，指的是「**文件名**是下一交易日、
+            内容还是当日」那种盘后提前导出 —— 按归属日期算它就是**当日** ✓，
+            已由上面这一条覆盖 ✓ ⇒ 不需要也不允许再往后拿 ✓。
+
+        ★【2026-12-10 用户口径 ✓】**早盘的空档由 `get_working_date` 的既有规则处理** ✓
+          （用户原话：“早盘无当日数据时，之前的规则，盘前直接回退到前一交易日。” ✓）
+          · `strategy_runner.get_working_date()`：交易日且**未收盘** ⇒ 工作日 = **前一交易日** ✓
+            （实测：2026-12-11 早上跑 ⇒ working_date = 2026-12-10 ✓）；
+          · 于是早盘走到本函数时，`base` 已经是**前一交易日** ⇒ 命中它的归属文件 ✓
+            （盘前 PTrade 尚未导出的情况自然落在这里 ✓，**不需要**本函数再往前退一级 ✓）；
+          · ⇒ 本函数只负责“**哪份文件属于这个工作日**”，**不做**日期回退 ✓（职责单一 ✓）。
+
+        Returns:
+            **实际文件名日期**（'YYYYMMDD'，供 `read_fund/read_holdings` 直接拼路径 ✓）；
+            没有可用文件 ⇒ None
+        """
+        base = self._ymd_to_compact(str(date_str or ''))
+        if len(base) != 8 or not base.isdigit():
+            return None
+
+        sets = self._collect_feedback_sets()
+        exact = [s for s in sets if s['content_date'] == base]
+        if exact:
+            pick = max(exact, key=lambda s: s['mtime'])
+            if pick['name_date'] != base:
+                logger.info(
+                    f"PTrade 反馈: 用 {pick['name_date']} 那份作为 {base} 的数据 ✓"
+                    f"（盘后提前导出：文件名是次日、mtime 落在 {pick['content_date']} "
+                    f"⇒ 归属 {base} ✓；只读、**未改名** ✓）")
+            return pick['name_date']
+
+        later = sorted(s['content_date'] for s in sets if s['content_date'] > base)
+        if later:
+            logger.info(
+                f"PTrade 反馈: 当日（{base}）暂无数据 ✗；目录里只有更晚的数据"
+                f"（归属 {later[0]} 起，属**未来数据** ✗）⇒ 不拿未来数据冒充当日 ✓")
+        else:
+            logger.info(f"PTrade 反馈: 目录中无归属 {base} 的完整 Fund+Hold 文件 ✗")
+        return None
+
+    def _collect_feedback_sets(self) -> List[Dict]:
+        """收集可用的反馈文件组 ✓（Fund+Hold 同时存在）及其**数据归属日期**
+
+        `归属日期 = min(文件名日期, mtime 日期)` ✓
+          · 盘后提前导出：文件名 = 下一交易日、mtime = 当日 ⇒ 归属当日 ✓
+          · 正常当日导出：两者相同 ⇒ 归属当日 ✓
+          · 文件被他处拷贝（mtime 变新）⇒ 取**文件名日期**（文件名的语义更权威 ✓）
+
+        只**读**目录 ✓，不改/不删任何文件（PTrade 会持续导出，动它的文件只会引发竞争 ✗）。
+
+        Returns:
+            [{'name_date': 'YYYYMMDD', 'content_date': 'YYYYMMDD', 'mtime': float}]
+        """
+        if not os.path.isdir(self.feedback_dir):
+            return []
+        try:
+            names = os.listdir(self.feedback_dir)
+        except OSError as e:
+            logger.warning(f'PTrade 反馈: 目录读取失败 {self.feedback_dir}: {e}')
+            return []
+        fund_dates, hold_dates = set(), set()
+        for n in names:
+            if n.startswith('Fund_') and n.endswith('.csv'):
+                d = n[5:-4]
+                if len(d) == 8 and d.isdigit():
+                    fund_dates.add(d)
+            elif n.startswith('Hold_') and n.endswith('.csv'):
+                d = n[5:-4]
+                if len(d) == 8 and d.isdigit():
+                    hold_dates.add(d)
+        out = []
+        for d in sorted(fund_dates & hold_dates):
+            mtimes = []
+            missing = False
+            for n in ('Fund', 'Hold'):
+                try:
+                    mtimes.append(os.path.getmtime(
+                        os.path.join(self.feedback_dir, f'{n}_{d}.csv')))
+                except OSError:
+                    missing = True
+                    break
+            if missing or not mtimes:
+                continue
+            mtime_date = datetime.fromtimestamp(min(mtimes)).strftime('%Y%m%d')
+            out.append({
+                'name_date': d,
+                'content_date': min(d, mtime_date),
+                'mtime': min(mtimes),
+            })
+        return out
+
     def check_feedback_exists(self, date_str: str) -> bool:
         """检查指定日期的 PTrade 反馈文件是否都存在
 
@@ -432,13 +555,18 @@ class PTradeFeedbackHandler:
 
     # ========== Portfolio 生成 ==========
 
-    def build_portfolio(self, feedback_date: str) -> Dict:
+    def build_portfolio(self, feedback_date: str,
+                        trade_date: Optional[str] = None) -> Dict:
         """根据 PTrade 反馈构建 portfolio 数据（完全覆盖，不继承旧数据）
 
         自动模式下 PTrade 数据就是唯一真实数据源，不需要从旧 portfolio 继承任何字段。
 
         Args:
-            feedback_date: PTrade 反馈日期 YYYYMMDD
+            feedback_date: PTrade 反馈日期 YYYYMMDD（= **实际文件名**的日期 ✓，
+                盘后导出时它是「下一交易日」✓ 见 `resolve_feedback_date` ✓）
+            trade_date: 建仓日口径 YYYYMMDD（可选 ✓）——
+                回退到下一交易日文件时传**信号日/工作日** ✓，避免建仓日被记到次日 ✓
+                （Hold 文件不带 buy_date，此字段是该口径下的近似 ✓）；缺省 = `feedback_date`
 
         Returns:
             portfolio 字典，可直接写入 JSON
@@ -466,7 +594,7 @@ class PTradeFeedbackHandler:
                 "stock_name": h["stock_name"],
                 "quantity": quantity,
                 "buy_price": buy_price,
-                "buy_date": self._ymd_to_dash(feedback_date),
+                "buy_date": self._ymd_to_dash(trade_date or feedback_date),
                 "current_price": h["current_price"],
                 "buy_amount": buy_amount,
                 "buy_fee": 0.0,
@@ -523,7 +651,7 @@ class PTradeFeedbackHandler:
 
     # ========== 主流程 ==========
 
-    def process(self, feedback_date: str) -> Dict:
+    def process(self, feedback_date: str, trade_date: Optional[str] = None) -> Dict:
         """完整反馈处理流程（自动模式，PTrade 数据完全覆盖）
 
         步骤:
@@ -532,7 +660,8 @@ class PTradeFeedbackHandler:
           3. 保存 portfolio JSON
 
         Args:
-            feedback_date: PTrade 反馈日期 YYYYMMDD
+            feedback_date: PTrade 反馈日期 YYYYMMDD（= **实际文件名**日期 ✓）
+            trade_date: 建仓日口径（可选 ✓，见 `build_portfolio` 同参数 ✓）
 
         Returns:
             处理结果 {success, portfolio_file, fund_data, holdings}
@@ -552,9 +681,10 @@ class PTradeFeedbackHandler:
             raise PTradeFeedbackError(
                 f"反馈文件不完整: 缺少 {', '.join(missing_files)}")
         # 步骤2: 构建新 portfolio（自动模式不继承旧数据，内部读取 fund+holdings）
-        portfolio = self.build_portfolio(feedback_date)
-        # 步骤3: 保存（按交易日日期命名）
-        pf_date_dash = self._ymd_to_dash(feedback_date)
+        portfolio = self.build_portfolio(feedback_date, trade_date=trade_date)
+        # 步骤3: 保存（★ 文件名按**工作日** ✓，不按文件名日期 ✗ ——
+        #   否则盘后提前导出的那份会落成 `portfolio_<次日>.json` 冒充次日数据 ✗）
+        pf_date_dash = self._ymd_to_dash(trade_date or feedback_date)
         portfolio_file = os.path.join(
             self.running_dir, f"portfolio_{pf_date_dash}.json")
         with open(portfolio_file, 'w', encoding='utf-8') as f:

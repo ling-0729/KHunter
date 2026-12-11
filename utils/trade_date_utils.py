@@ -893,6 +893,68 @@ def count_trading_days_between(start_date, end_date, trading_dates=None) -> int:
     return max(0, hi - lo)
 
 
+def future_trading_days(start_date: str, days: int) -> Tuple[List[str], bool]:
+    """取 `start_date` **之后的 N 个交易日** ✓（**离线优先**：只用本地缓存，不够再按工作日兜底）
+
+    背景 ✗✓（2026-12-10 实盘报障 ✓）：
+      「卖出后冷却 N 个交易日」用 `is_trading_day` 逐个往后数 ✗ —— 而缓存只覆盖到
+      **当年年底**（今年为 `2026-12-31` ✓）；从 `2026-12-10` 数第 20 个交易日即跨年 ✗
+      ⇒ `is_trading_day('2027-01-01')` 缓存未命中、非周末 ⇒ 回退 akshare/tushare ✗
+      ⇒ **未来年份接口返回空** ⇒ `RuntimeError: 交易日判断不可信: 2027-01-01` ✗
+      ⇒ 整笔**卖出失败** ✗✗（`_register_sell_cool_down` 抛错、卖出没落地 ✓）。
+
+    口径 ✓：
+      ① 先把本地缓存里 `> start_date` 的交易日按升序取够 N 个（**零联网、零异常** ✓）；
+      ② 缓存不够（跨年/超长假）⇒ 从最后一个可用日按**工作日（周一~五）**顺延补足 ✓，
+         并返回 `approximated=True` 供调用方日志标注（**不静默** ✗）；
+      ③ 绝不回退 akshare/tushare —— 未来日期它们本来就没数据 ✗。
+
+    Args:
+        start_date: 起始日 YYYY-MM-DD（也支持 YYYYMMDD）
+        days: 往后多少个交易日（≤0 ⇒ 空列表）
+
+    Returns:
+        (交易日列表升序, 是否含工作日近似)
+    """
+    s = str(start_date or '').replace('/', '-')
+    if len(s) == 8 and s.isdigit():
+        s = f'{s[:4]}-{s[4:6]}-{s[6:]}'
+    try:
+        base = datetime.strptime(s, '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return [], False
+    try:
+        n = int(days)
+    except (TypeError, ValueError):
+        return [], False
+    if n <= 0:
+        return [], False
+
+    # ① 本地缓存中的未来交易日（已落盘的全部交易日，含当年剩余安排 ✓）
+    _ensure_cache_loaded()
+    out = sorted(d for d in _trading_calendar_cache if str(d) > s)[:n]
+    cached_n = len(out)
+    if cached_n >= n:
+        return out[:n], False
+
+    # ② 不足 ⇒ 从最后一天（无则从 start）按工作日顺延
+    approximated = True
+    cursor = (datetime.strptime(out[-1], '%Y-%m-%d').date()
+              if out else base)
+    guard = 0
+    while len(out) < n and guard < n * 5 + 30:
+        guard += 1
+        cursor += timedelta(days=1)
+        if cursor.weekday() >= 5:      # 周六/周日 ⇒ 跳过（法定节假日无法离线预知 ✓）
+            continue
+        out.append(cursor.strftime('%Y-%m-%d'))
+    logger.debug(
+        f'未来交易日历缓存不足（{s} 起需 {n} 个，缓存中只有 {cached_n} 个）'
+        f' ⇒ 超出部分按工作日近似补齐（调用方负责提示用户 ✓）: '
+        f'{out[-1] if out else "-"}')
+    return out[:n], approximated
+
+
 def get_previous_trading_day(date_str: str) -> str:
     """
     获取指定日期的前一个交易日

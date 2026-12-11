@@ -3874,7 +3874,21 @@ def _get_ptrade_fund_data(runner, working_date: str):
             project_root=str(project_root), config=main_config)
         # 工作日期 YYYY-MM-DD → 反馈日期 YYYYMMDD
         feedback_date = working_date.replace('-', '')
-        fund = handler.read_fund(feedback_date)
+        # ★★【2026-12-10 用户口径 ✓】兼容 PTrade **盘后命名** ✗→✓（当日 ⇒ 下一交易日 ✓）
+        #   用户原话：“ptrade 在某个时间之前导出文件命名是当日，但过了某个时间是下一个交易日。”
+        #   ⇒ 实盘症状（2026-12-10）：17:15 导出的是 `Fund_20261211.csv` ✗，
+        #     而本处按 `working_date=20261210` 精确拼名 ⇒ “Fund 文件不存在”✗ ⇒
+        #     面板资金/持仓全 0、资金日期 N/A ✗。
+        actual_date = handler.resolve_feedback_date(feedback_date)
+        if not actual_date:
+            logger.error(
+                f'读取 PTrade 资金数据失败：目录中无归属 {feedback_date} 的完整 Fund+Hold 文件 '
+                f'（已按文件名 + mtime 归属日期查找 ✓）⇒ 回退自算 ✓')
+            return None
+        if actual_date != feedback_date:
+            logger.info(f'资金采用 PTrade 反馈值：当日 {feedback_date} 缺失 ⇒ '
+                        f'改用下一交易日文件 {actual_date} ✓')
+        fund = handler.read_fund(actual_date)
         total_asset = fund.get('total_asset')
         if total_asset:
             available_cash = _derive_available_cash(
@@ -3883,10 +3897,11 @@ def _get_ptrade_fund_data(runner, working_date: str):
                 f"资金采用 PTrade 反馈值: 可用资金={available_cash}"
                 f"(=总资产{total_asset}-证券市值{fund.get('market_value')}), "
                 f"总资产={total_asset}, Fund列可用资金={fund.get('available_cash')} "
-                f"(日期 {feedback_date})")
+                f"(日期 {actual_date})")
             return {
                 'available_cash': float(available_cash),
-                'total_asset': float(total_asset)
+                'total_asset': float(total_asset),
+                'feedback_date': actual_date,
             }
     except Exception as e:
         # 反馈文件缺失或解析失败时回退自算，不影响接口可用性
@@ -3934,8 +3949,11 @@ def _get_ptrade_snapshot_from_runner(runner, feedback_date: str):
     # 反馈文件被重新导出（mtime 变化）→ 内存快照已过期，回退直读文件
     from trading.ptrade.ptrade_feedback import feedback_files_stamp
     recorded_stamp = getattr(runner, '_ptrade_feedback_stamp', None)
+    # ★【2026-12-10 ✓】指纹要用**实际文件名日期**：盘后提前导出时文件名是次日（如 20261211），
+    #   若用工作日的 20261210 算指纹 ⇒ 文件不存在 ⇒ 指纹为 None ⇒ **新鲜度检测失效** ✗
+    actual_date = (getattr(runner, '_ptrade_actual_feedback_date', '') or feedback_date)
     current_stamp = feedback_files_stamp(
-        getattr(runner, '_ptrade_feedback_dir', None), feedback_date)
+        getattr(runner, '_ptrade_feedback_dir', None), actual_date)
     if recorded_stamp and current_stamp and recorded_stamp != current_stamp:
         logger.info("【前端-持仓】PTrade 反馈文件已更新，改直读文件（不复用内存快照）")
         return None
@@ -3996,23 +4014,32 @@ def _get_portfolio_auto(runner, working_date: str):
 
     # 1. 资金与持仓：优先复用初始化同步的内存权威结果（方案B，避免重复解析）
     snapshot = _get_ptrade_snapshot_from_runner(runner, feedback_date)
+    # 实际读取的反馈文件日期 ✓（盘后导出时 = 下一交易日 ✓；优先复用快照时 = 当日键 ✓）
+    actual_feedback_date = feedback_date
     if snapshot:
         holdings, available_cash, total_assets = snapshot
     else:
         handler = PTradeFeedbackHandler(project_root=str(project_root), config=main_config)
+        # ★【2026-12-10 用户口径 ✓】当日缺失 ⇒ 回退到下一交易日（窗口 7 天 ✓，见
+        #   `PTradeFeedbackHandler.resolve_feedback_date` ✓）；仍找不到 ⇒ 按当日读 ⇒ 抛错回退自算 ✗
+        actual_feedback_date = handler.resolve_feedback_date(feedback_date) or feedback_date
+        if actual_feedback_date != feedback_date:
+            logger.info(f'【前端-持仓】当日 {feedback_date} 无同名文件 ⇒ 命中盘后提前导出的 '
+                        f'{actual_feedback_date}（mtime 落在当日 ⇒ 归属当日 ✓）')
         # 1.1 资金（Fund 文件）：总资产取 PTrade 权威值；可用资金按统一口径反算
         #     （= 总资产 − 证券市值(含 ETF)，与策略口径 portfolio['cash'] 一致；
         #      不使用 Fund「可用资金」列：该列清算前会扣除未成交委托冻结资金、偏低）
-        fund = handler.read_fund(feedback_date)
+        fund = handler.read_fund(actual_feedback_date)
         total_assets = round(fund.get('total_asset', 0.0), 2)
         available_cash = _derive_available_cash(
             total_assets, fund.get('market_value'), fund.get('available_cash'))
         # 1.2 持仓（Hold 文件，已过滤 ETF）：数量/成本/市值/盈亏均取 PTrade 值
-        holdings = handler.read_holdings(feedback_date)
+        holdings = handler.read_holdings(actual_feedback_date)
 
     if not total_assets:
         logger.error(
-            f"【前端-持仓】自动模式下 PTrade 总资产为 0，反馈文件可能异常 (日期 {feedback_date})")
+            f"【前端-持仓】自动模式下 PTrade 总资产为 0，反馈文件可能异常 "
+            f"(日期 {actual_feedback_date})")
         return jsonify({
             "success": False,
             "error": "PTrade反馈数据未就绪，无法计算总资产",
@@ -4086,7 +4113,8 @@ def _get_portfolio_auto(runner, working_date: str):
             "run_mode": "auto",
             "ptrade_enabled": True,
             "data_source": "ptrade",
-            "portfolio_date": working_date,
+            "portfolio_date": f"{actual_feedback_date[:4]}-{actual_feedback_date[4:6]}-{actual_feedback_date[6:8]}"
+            if len(str(actual_feedback_date)) == 8 else actual_feedback_date,
         }
     })
 

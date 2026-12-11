@@ -2131,7 +2131,7 @@ class StrategyRunner:
         Returns:
             目标交易日字符串
         """
-        from utils.trade_date_utils import is_trading_day
+        from utils.trade_date_utils import future_trading_days
         # 输入校验：防止非法日期导致 strptime 异常
         if not start_date or not isinstance(start_date, str):
             logger.warning(f"_get_future_trading_day 收到非法 start_date: {start_date}，使用当日兜底")
@@ -2139,23 +2139,27 @@ class StrategyRunner:
         if not isinstance(days, int) or days <= 0:
             logger.warning(f"_get_future_trading_day 收到非法 days: {days}，使用 1 兜底")
             days = 1
-        
-        current_date = datetime.datetime.strptime(start_date, '%Y-%m-%d').date()
-        trading_days_found = 0
-        # 最大搜索范围：目标交易日数的 10 倍日历日（足够覆盖长假期）
-        # 上限 365 天，防止死循环导致 date overflow
-        max_calendar_days = min(days * 10, 365)
-        
-        for _ in range(max_calendar_days):
-            current_date += datetime.timedelta(days=1)
-            if is_trading_day(current_date.strftime('%Y-%m-%d')):
-                trading_days_found += 1
-                if trading_days_found >= days:
-                    return current_date.strftime('%Y-%m-%d')
-        
-        # 兜底：搜索窗口内找不到足够交易日，直接用日历日推算
-        logger.warning(f"_get_future_trading_day 在 {max_calendar_days} 天内未找到 {days} 个交易日，"
-                       f"使用日历日兜底: {start_date} + {days * 7 // 5} 天")
+
+        # ★★【2026-12-10 实盘报障 ✓】不再逐个调 `is_trading_day` 往后数 ✗→✓ ★★
+        #   旧实现：`is_trading_day('2027-01-01')` ⇒ 缓存只到当年年底 ⇒ 回退 akshare/tushare
+        #   ⇒ 未来年份返回空 ⇒ `RuntimeError: 交易日判断不可信` ✗
+        #   ⇒ `_register_sell_cool_down` 抛错 ⇒ **卖出整笔失败** ✗
+        #     （实测 2026-12-10 卖出 300852 四会富仕，冷却 20 个交易日跨年 ⇒ 崩 ✓）
+        #   新实现：`future_trading_days` = **本地缓存优先** ✓ + 不够按工作日近似 ✓，
+        #   **零联网、零异常** ✓；近似时打 warning（不静默 ✓）。
+        try:
+            dates, approximated = future_trading_days(start_date, days)
+        except Exception as e:                      # 纯防御：本函数绝不应阻断卖出 ✗
+            logger.warning(f"_get_future_trading_day 计算失败（{type(e).__name__}: {e}），按日历日兜底")
+            dates, approximated = [], False
+        if dates:
+            if approximated:
+                logger.warning(
+                    f"未来交易日历不足 {days} 个交易日（{start_date} 起）⇒ "
+                    f"按工作日近似，冷却截止日 = {dates[-1]}（遇法定节假日会偏 1~3 天）")
+            return dates[-1]
+
+        # 兜底：连工作日补齐都没结果（仅非法输入场景），直接日历日推算
         base_date = datetime.datetime.strptime(start_date, '%Y-%m-%d').date()
         fallback_date = base_date + datetime.timedelta(days=max(days * 7 // 5, days))
         return fallback_date.strftime('%Y-%m-%d')
@@ -2293,6 +2297,10 @@ class StrategyRunner:
         # PTrade 反馈文件按交易日命名（如 20260626），需要将工作日期转为 YYYYMMDD
         working_date = self.get_working_date()
         feedback_date = working_date.replace("-", "")
+        # ★【2026-12-10 用户口径 ✓】同步去重键 = **工作日期** ✓（不随回退日期变 ✓）：
+        #   PTrade 盘后导出的文件名是「下一交易日」⇒ 回退后 feedback_date 会变成次日，
+        #   若拿它当防重键 ⇒ 下次请求用当日比、永远不等 ⇒ **反复重复同步** ✗
+        sync_key = feedback_date
 
         # 防重复同步：同一天只执行一次 PTrade 同步
         # 多个并发 API 请求可能同时触发此方法，避免重复处理
@@ -2309,21 +2317,36 @@ class StrategyRunner:
                 config=getattr(self, 'main_config', None))
             # 检查 PTrade 反馈文件是否存在
             if not temp_handler.check_feedback_exists(feedback_date):
-                # 打印实际检查的路径，方便排查；明确告警用户并终止加载
-                fund_path = os.path.join(temp_handler.feedback_dir, f"Fund_{feedback_date}.csv")
-                hold_path = os.path.join(temp_handler.feedback_dir, f"Hold_{feedback_date}.csv")
-                logger.error(
-                    f"【PTrade同步-终止加载】未找到交易日 {feedback_date} 的 PTrade 反馈文件！"
-                    f"feedback_dir={temp_handler.feedback_dir}，"
-                    f"Fund存在={os.path.isfile(fund_path)}，Hold存在={os.path.isfile(hold_path)}。"
-                    f"请确认 PTrade 已导出当日（或前一交易日）反馈文件后重试。")
-                return False
+                # ★★【2026-12-10 用户要求 ✓】兼容 PTrade 盘后命名 ✗→✓ ★★
+                #   用户原话 ✓：“ptrade 在某个时间之前导出文件命名是当日，但过了某个时间
+                #   是下一个交易日。……优先获取当日，当日没有试试获取下一交易日。” ✓
+                #   ⇒ 当日缺失时只回退到**下一交易日（窗口 7 天）** ✓；
+                #     绝不回退到更早的旧文件（那会把过期账户成本当今日 ✓✗）
+                actual_date = temp_handler.resolve_feedback_date(feedback_date)
+                if not actual_date:
+                    # 打印实际检查的路径，方便排查；明确告警用户并终止加载
+                    fund_path = os.path.join(temp_handler.feedback_dir, f"Fund_{feedback_date}.csv")
+                    hold_path = os.path.join(temp_handler.feedback_dir, f"Hold_{feedback_date}.csv")
+                    logger.error(
+                        f"【PTrade同步-终止加载】未找到交易日 {feedback_date} 的 PTrade 反馈文件！"
+                        f"feedback_dir={temp_handler.feedback_dir}，"
+                        f"Fund存在={os.path.isfile(fund_path)}，Hold存在={os.path.isfile(hold_path)}。"
+                        f"已按「文件名 + mtime 归属日期」查找（盘后提前导出也认 ✓），"
+                        f"仍无归属 {feedback_date} 的完整 Fund+Hold。"
+                        f"请确认 PTrade 已导出反馈文件后重试。")
+                    return False
+                if actual_date != feedback_date:
+                    logger.info(
+                        f"【PTrade同步】当日 {feedback_date} 无同名文件 ⇒ 命中盘后提前导出的 "
+                        f"{actual_date}（文件名是次日、mtime 落在当日 ⇒ 归属当日 ✓）"
+                        f"；建仓日/portfolio 文件名仍按工作日 ✓")
+                    feedback_date = actual_date
             # 自动模式下 PTrade 数据是唯一真实数据源，始终处理（不依赖 mtime 比较）
             # mtime 比较可能因 initialize_daily_data 保存操作更新文件时间而误判跳过
             logger.info(
                 f"【PTrade同步】检测到 PTrade 反馈文件，同步 portfolio: "
                 f"feedback_date={feedback_date}")
-            result = temp_handler.process(feedback_date)
+            result = temp_handler.process(feedback_date, trade_date=sync_key)
             if result.get("success"):
                 # 同步成功后，更新内存中的 self.portfolio
                 # PTrade 数据完全覆盖本地持仓，确保自动模式下持仓数据与实盘一致
@@ -2353,8 +2376,10 @@ class StrategyRunner:
                 # 避免用「可用现金 + 持仓市值」反算时漏算 ETF（KHunter 持仓不含 ETF 但总资产含 ETF）
                 self.current_total_asset = ptrade_portfolio.get('total_asset', getattr(self, 'current_total_asset', None))
                 self.initial_capital = ptrade_portfolio.get('initial_capital', getattr(self, 'initial_capital', 300000))
-                # 标记已同步，防止同一天重复处理
-                self._ptrade_synced_feedback_date = feedback_date
+                # 标记已同步，防止同一天重复处理（**键 = 工作日** ✓，见上方 `sync_key` 注释 ✓）
+                self._ptrade_synced_feedback_date = sync_key
+                # 记录**实际读取的反馈文件日期** ✓（盘后回退时 = 下一交易日 ✓；供展示/排查 ✓）
+                self._ptrade_actual_feedback_date = feedback_date
                 # 记录反馈目录与文件指纹：供前端展示层判断内存快照是否仍然新鲜
                 # （mtime 变化说明 PTrade 重新导出过，展示层应回退直读文件）
                 self._ptrade_feedback_dir = getattr(temp_handler, 'feedback_dir', None)
@@ -4863,11 +4888,20 @@ class StrategyRunner:
             # 2026-09-16 新规则：**任意清仓卖出**即冷却 1 个月（21 个交易日，盈利同样冷却）；
             # 连续亏损 2 次冷却 1 年（250 个交易日）。判定与回测共用同一函数，逻辑见
             # _register_sell_cool_down。
+            # ★【2026-12-10 加固 ✓】冷却登记**逐票隔离** ✗→✓
+            #   实测故障：某票冷却登记抛错（跨年日历）⇒ 整个 `_execute_sell_operations` 落到
+            #   except ⇒ **后续 `_save_portfolio` 被跳过** ✗（持仓现价/止损价没落盘 ✓）。
+            #   冷却登记只是“卖出后不再回买”的辅助状态 ✗ ⇒ **不该阻断卖出主流程** ✓
             for sell_signal in sell_signals:
-                self._register_sell_cool_down(
-                    sell_signal['stock_code'],
-                    sell_signal.get('profit_rate', 0) or 0,
-                    trade_date)
+                try:
+                    self._register_sell_cool_down(
+                        sell_signal['stock_code'],
+                        sell_signal.get('profit_rate', 0) or 0,
+                        trade_date)
+                except Exception as e:
+                    logger.warning(
+                        f"【冷却登记】{sell_signal['stock_code']} 失败（**不阻断卖出** ✓）: "
+                        f"{type(e).__name__}: {e}")
             # ========== 冷却池和连续亏损计数更新结束 ==========
             
             logger.info(f"【卖出汇总】{trade_date} 执行卖出操作，生成 {len(sell_signals)} 个卖出信号，共检查 {len(self.portfolio) + len(stocks_to_remove)} 只持仓")
