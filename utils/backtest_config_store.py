@@ -62,6 +62,11 @@ SECTION_KEYS: Tuple[str, ...] = (
 EXTRA_KEYS: Tuple[str, ...] = (
     'backtest_mode', 'enable_stock_adx_filter',
     'enable_add_open_rise_check', 'pool_entry_mode',
+    # ★【2026-11-30 修复 ✓】**移动止损总开关** ✗→✓
+    #   此前该键**不在 ALL_KEYS** ✗ ⇒ 前端保存会被 `save()` **静默过滤** ✗，
+    #   也没有控件 ⇒ 回测/实盘恒取默认 `True`（关不掉移动止损）✗✓。
+    #   ⚠️ 只在 yaml 有（DB 无对应列 ✓ ⇒ 不镜像 ✓）。
+    'enable_trailing_stop',
     # ★【2026-09-28 用户口径 ✓】**个股入场口径与区间阈值** ✗→✓
     #   动机 ✗✓（用户问"上限/下限在哪儿配置"✓）：此前**不在白名单** ✗ ⇒
     #   前端"回测配置"页存这 4 个键会被 `save()` **静默过滤** ✗（只能手改 yaml ✓）。

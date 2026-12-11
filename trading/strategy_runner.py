@@ -1738,6 +1738,25 @@ class StrategyRunner:
             # 转换为小数形式存储，与回测引擎保持一致
             default_config['take_profit_threshold'] = backtest_config.get('take_profit', 15) / 100
             default_config['stop_loss_threshold'] = backtest_config.get('stop_loss', -5) / 100
+            # ★【2026-11-30 修复】原样搬入 `stop_loss`（百分数 / 负数）——
+            #   固定止损 `base_stop_level` 直接吃这个键；原先**没搬** ⇒ 实盘永远回落到 -6。
+            default_config['stop_loss'] = backtest_config.get('stop_loss', -6)
+            # ★【2026-11-30 修复】移动止损总开关同样要搬 ——
+            #   原先 `_load_config` 只搬 threshold，`enable_trailing_stop` 不在 default_config 里
+            #   ⇒ `self.config.get('enable_trailing_stop', True)` 永远回落到 True（开关失效）✗✓。
+            default_config['enable_trailing_stop'] = backtest_config.get(
+                'enable_trailing_stop', True)
+            # ★【2026-11-30 修复 ✓】**移动止损一族 + 资金，同样要搬** ✗→✓
+            #   `trading/trailing_stop.py` 的 `for_live()` 是从**传入的 config**（实盘即
+            #   `self.config` ✓）读 `trailing_mode` / `trailing_adx_k_wide` /
+            #   `trailing_adx_wide_hold_bull` ✓ —— 不搬 ⇒ 永远回落默认 `fixed` ✗
+            #   ⇒ yaml 写 `adx_scaled` 也**按 fixed 跑** ✗（与上面 `_DEFAULT_CONFIG` 注释里
+            #     反复警告的"不登记就传不到实盘"是同一类断点 ✓）；
+            #   `initial_capital` 同理（实盘多处读它算资金 ✓）。
+            for _k in ('initial_capital', 'trailing_drawdown_pct', 'trailing_mode',
+                       'trailing_adx_k_wide', 'trailing_adx_wide_hold_bull'):
+                if backtest_config.get(_k) is not None:
+                    default_config[_k] = backtest_config[_k]
             logger.info(f"从回测配置获取止盈止损: take_profit={backtest_config.get('take_profit', 15)}%, stop_loss={backtest_config.get('stop_loss', -5)}%")
             # ★★【2026-10-09 用户要求 ✓】**持仓过期天数也必须带过来** ✗→✓
             #   用户原话 ✓："**a，持有天数需要生效**" ✓
@@ -1786,6 +1805,11 @@ class StrategyRunner:
         #     ⇒ 不登记 ⇒ yaml 里写了也**传不到实盘** ✗（实盘永远按 8% 跑 ✗）。
         #   · 默认 **8** ✓（= 改动前的隐式默认 ✓ ⇒ **零行为变化** ✗✓）
         'trailing_drawdown_pct': 8,
+        # ★【2026-11-30 修复 ✓】**移动止损总开关** ✗→✓
+        #   ⚠️ **必须登记** ✗✓ —— 本字典是 `_get_backtest_config()` 的"只覆盖已有键"白名单，
+        #     不登记 ⇒ yaml/DB 里写了 `enable_trailing_stop: false` 也**传不到实盘** ✗
+        #     （实盘永远按 `True` 跑 ⇒ 关不掉移动止损 ✗）。
+        'enable_trailing_stop': True,
         # ★★【2026-10-12 用户要求 ✓】**移动止损「两档 + 缓冲带」3 键** ✗→✓ ★★
         #   用户原话 ✓："**现有三档，建议简化为 2 档，中间设置缓冲带**" ✓
         #     ＋ "**基础移动止损和放宽移动止损，分两种档**" ✓
@@ -4398,8 +4422,10 @@ class StrategyRunner:
         """计算移动止损价(通用方法，便于单元测试)
 
         直接基于持仓期K线的最高价计算移动止损：
-        - 持仓期最高收益率 >= 触发阈值(默认5%)：移动止损 = 最高价 × (1 - 回撤%)
-        - 否则(或未启用/无数据)：固定止损 = 买入价 × (1 + 基础止损)
+        - 固定止损 = 买入价 × (1 + 基础止损) —— **始终**参与判定 ✓
+        - 持仓期最高收益率 >= 触发阈值(默认5%) 且移动线**高于**固定线 ⇒ 移动线接管
+        - ★【2026-11-30 用户口径 ✓】**两者同时生效，取更高（更紧）的一条，任一触发即卖**
+        - 否则(或未启用/无数据)：纯固定止损
 
         Args:
             buy_price: 买入价
@@ -4427,8 +4453,12 @@ class StrategyRunner:
             highest_price_return = (highest_price - buy_price) / buy_price * 100
             # 达到触发阈值才启用移动止损：最高价 × (1 - 回撤%)
             if highest_price_return >= trailing_trigger_threshold:
-                stop_price = highest_price * (1 - trailing_drawdown_pct / 100)
-                current_stop = (stop_price - buy_price) / buy_price
+                _ts_price = highest_price * (1 - trailing_drawdown_pct / 100)
+                # ★★【2026-11-30 用户口径 ✓】**固定止损与移动止损同时生效** ✗→✓
+                #   任一触发即卖 ⇒ 只有移动线**更紧（更高）**时才接管；否则固定线继续有效 ✓。
+                if _ts_price > stop_price:
+                    stop_price = _ts_price
+                    current_stop = (stop_price - buy_price) / buy_price
 
         return stop_price, current_stop, highest_price, highest_price_return
 
@@ -4582,7 +4612,8 @@ class StrategyRunner:
                 # ========== 移动止损逻辑 ==========
                 # 配置参数
                 enable_trailing_stop = self.config.get('enable_trailing_stop', True)
-                base_stop_level = -6  # 基础止损固定为-6%
+                # ★【2026-11-30 修复】基础止损接配置（与回测同源），不再硬编码 -6
+                base_stop_level = self.config.get('stop_loss', -6)
                 trailing_trigger_threshold = 5  # 触发移动止损的最低收益率
                 # ★★【2026-10-09 用户要求 ✓】**回撤比例已是「前端可设的参数」** ✗→✓
                 #   · 键 ✓：`trailing_drawdown_pct`（%，**默认 8** ✓）——
@@ -4592,8 +4623,8 @@ class StrategyRunner:
                 #   · 设为 **6** ⇒ 更早锁定盈利 ✓；调大 ⇒ 给趋势更多空间 ✓；
                 #   ⚠️ 与回测**同一份** ✓（`backtest_engine._process_sell(config)` ✓，
                 #     经 `merge_backtest_defaults` 并入同一 yaml 键 ✓）
-                #   ⚠️ 相邻两个数**仍是硬编码** ✗✓（`base_stop_level=-6%` / 触发阈值 `5%`）——
-                #     本次**只**把「回撤比例」做成参数 ✓（用户口径 ✓），未动那两个 ✗。
+                #   ⚠️【2026-11-30 更新】基础止损已接 `config['stop_loss']` ✓（不再硬编码 -6%）；
+                #     触发阈值 `5%` 仍是硬编码（本次未动）。
                 trailing_drawdown_pct = self.config.get('trailing_drawdown_pct', 8)
 
                 # ★★【2026-10-10 用户要求 ✓】**回撤比例可按大盘 ADX 分档缩放** ✗→✓ ★★
@@ -4741,7 +4772,10 @@ class StrategyRunner:
                         reason = (f"【加仓标的止损】{_asg['reason']}"
                                   f"（参照高点来源={_ref['source']}）")
                         signal_type = SELL_TYPE_ADD_STOP
-                    elif enable_trailing_stop and current_stop > stop_loss_threshold:
+                    elif (enable_trailing_stop and highest_price_return >= trailing_trigger_threshold
+                          and current_stop > base_stop_level / 100):
+                        # ★【2026-11-30 ✓】只有移动线**真接管**（高于固定线）时才算"移动止损"；
+                        #   否则触发的是固定线（`current_stop` == `base_stop_level/100`）⇒ 归 `stop_loss`。
                         reason = f'移动止损 (最高收益率: {highest_price_return:.2f}%, 当前收益率: {profit_rate*100:.2f}%, 止损线: {current_stop*100:.2f}%)'
                         signal_type = 'trailing_stop'
                     elif _crowd_sell['sell']:
@@ -4759,15 +4793,20 @@ class StrategyRunner:
                     #   本处是"止损价 + 止损方式说明"的**重算** ✗ ⇒ 若仍用基值
                     #   `trailing_drawdown_pct` ✗ ⇒ 会出现"**信号按 12%、日志按 8%**"✗
                     #   这类**假一致** ✗（本项目最难查的一类 ✓）⇒ 一律改用 `_eff_drawdown_pct` ✓。
-                    stop_price = (highest_price * (1 - _eff_drawdown_pct / 100)
-                                  if enable_trailing_stop and highest_price_return >= trailing_trigger_threshold
-                                  else buy_price * (1 + current_stop))
+                    # ★★【2026-11-30 用户口径 ✓】**固定止损与移动止损同时生效** ✗→✓
+                    #   任一触发即卖 ⇒ 取**更高（更紧）**的一条；移动线只在其高于固定线时接管。
+                    _fixed_stop = buy_price * (1 + base_stop_level / 100)
+                    _ts_stop = (highest_price * (1 - _eff_drawdown_pct / 100)
+                                if enable_trailing_stop
+                                and highest_price_return >= trailing_trigger_threshold
+                                else None)
+                    stop_price = _fixed_stop if _ts_stop is None else max(_fixed_stop, _ts_stop)
                     
                     # 构建止损方式说明
-                    if enable_trailing_stop and highest_price_return >= trailing_trigger_threshold:
+                    if _ts_stop is not None and _ts_stop > _fixed_stop:
                         stop_method = (f"移动止损(最高价{highest_price:.2f}×"
                                        f"{100 - _eff_drawdown_pct:.0f}%="
-                                       f"{highest_price * (1 - _eff_drawdown_pct / 100):.2f}"
+                                       f"{_ts_stop:.2f}"
                                        + (f" | {_ts_note}" if _ts_note else '') + ")")
                     else:
                         stop_method = f"固定止损({base_stop_level}%)"
@@ -4815,14 +4854,19 @@ class StrategyRunner:
                     #       （本项目最忌讳的"**假一致**"✗，且会一直留在账本里 ✗）。
                     #   ⇒ 一律改用 `_eff_drawdown_pct` ✓（与判定、`_calc_trailing_stop`、
                     #     信号路径文案**四处同源** ✓）；`_ts_note` 也一并带上 ✓（可归因 ✓）。
-                    stop_price = (highest_price * (1 - _eff_drawdown_pct / 100)
-                                  if enable_trailing_stop and highest_price_return >= trailing_trigger_threshold
-                                  else buy_price * (1 + current_stop))
+                    # ★★【2026-11-30 用户口径 ✓】**固定止损与移动止损同时生效** ✗→✓
+                    #   任一触发即卖 ⇒ 取**更高（更紧）**的一条；移动线只在其高于固定线时接管。
+                    _fixed_stop = buy_price * (1 + base_stop_level / 100)
+                    _ts_stop = (highest_price * (1 - _eff_drawdown_pct / 100)
+                                if enable_trailing_stop
+                                and highest_price_return >= trailing_trigger_threshold
+                                else None)
+                    stop_price = _fixed_stop if _ts_stop is None else max(_fixed_stop, _ts_stop)
                     # 构建止损方式说明
-                    if enable_trailing_stop and highest_price_return >= trailing_trigger_threshold:
+                    if _ts_stop is not None and _ts_stop > _fixed_stop:
                         stop_method = (f"移动止损(最高价{highest_price:.2f}×"
                                        f"{100 - _eff_drawdown_pct:.0f}%="
-                                       f"{highest_price * (1 - _eff_drawdown_pct / 100):.2f}"
+                                       f"{_ts_stop:.2f}"
                                        + (f" | {_ts_note}" if _ts_note else '') + ")")
                     else:
                         stop_method = f"固定止损({base_stop_level}%)"

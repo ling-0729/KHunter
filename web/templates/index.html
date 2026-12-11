@@ -1024,6 +1024,19 @@
                                        ⇒ `trailing_drawdown_pct` → `params-trailing-drawdown-pct` ✓
                                      ⚠️ **单位是 %**（填 `8` = 8%）✗✓ —— 与「止损比例」的小数写法
                                        不同（那两个是 `0.05` 形态 ✓）；留空 = 走默认 **8** ✓ -->
+                                <!-- ★【2026-11-30 修复 ✓】**移动止损总开关** ✗→✓
+                                     此前该键既不在 yaml / 白名单，也**没有控件** ✗ ⇒ 回测与实盘
+                                     都恒取代码默认 `True`（用户无法关掉移动止损）✗✓。
+                                     · `false` ⇒ **全部退回固定止损**（买入价 × (1 + 止损比例)）✓；
+                                     · 留空 ⇒ **未显式设置** ⇒ 走默认（开启 ✓）。 -->
+                                <div>
+                                    <label for="params-enable-trailing-stop" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">启用移动止损</label>
+                                    <select id="params-enable-trailing-stop" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="启用移动止损">
+                                        <option value="" selected>未显式设置（默认：开启）</option>
+                                        <option value="true">开启（最高收益≥5% 后按最高价回撤止损）</option>
+                                        <option value="false">关闭（只用固定止损 = 买入价 × (1+止损比例)）</option>
+                                    </select>
+                                </div>
                                 <div>
                                     <label for="params-trailing-drawdown-pct" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">移动止损回撤比例</label>
                                     <input type="number" id="params-trailing-drawdown-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=默认 8" aria-label="移动止损回撤比例（%）">

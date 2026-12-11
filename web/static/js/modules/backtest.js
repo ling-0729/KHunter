@@ -341,6 +341,15 @@ async function saveBacktestParams() {
             params.trailing_drawdown_pct = Number.isFinite(_tn) ? _tn : null;
         }
 
+        // ★【2026-11-30 修复 ✓】**移动止损总开关**（三态下拉：`''` / `true` / `false`）
+        //   ⚠️ **不用** `_bool()` —— 该 helper 在本函数**更下方**才 `const` 定义（TDZ ✗）；
+        //   ⚠️ 留空 ⇒ 发 **null** ⇒ 后端**还原为注释** ✓ = 走默认（开启 ✓）。
+        const enableTrailingStopSel = document.getElementById('params-enable-trailing-stop');
+        if (enableTrailingStopSel) {
+            const _ev = String(enableTrailingStopSel.value || '').trim();
+            params.enable_trailing_stop = _ev === '' ? null : (_ev === 'true');
+        }
+
         // ★★【2026-10-10 用户要求 ✓】**移动止损「ADX 分档」4 键保存侧接线** ✗→✓ ★★
         //   用户原话 ✓："**建议先简化，只根据 adx 分档**" ✓
         //   · `trailing_mode` ✓：**下拉**（`''` ⇒ 发 null ⇒ 后端还原为注释 ⇒ 走默认
@@ -649,6 +658,15 @@ async function loadBacktestParams() {
                 const _td = params.trailing_drawdown_pct;
                 trailingDrawdownInput.value =
                     (typeof _td === 'number' && Number.isFinite(_td)) ? _td : '';
+            }
+
+            // ★【2026-11-30 修复 ✓】移动止损总开关**回填**（三态：`true` / `false` / `''`）
+            //   ⚠️ 不用 `_setBoolSel()` —— 它在本函数**更下方**才定义（TDZ ✗）；
+            //   ⚠️ 缺键 / `null` ⇒ 回填**空** ✓（= "未配置" ⇒ 不抹掉这个语义 ✗）。
+            const _etsEl = document.getElementById('params-enable-trailing-stop');
+            if (_etsEl) {
+                const _ets = params.enable_trailing_stop;
+                _etsEl.value = (_ets === true) ? 'true' : (_ets === false ? 'false' : '');
             }
 
             // ★★【2026-10-10 用户要求 ✓】**移动止损「ADX 分档」4 键回填** ✗→✓ ★★

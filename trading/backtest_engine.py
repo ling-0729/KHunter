@@ -4157,12 +4157,13 @@ class BacktestEngine:
         
         # 获取卖出条件参数
         take_profit = config.get('take_profit', 21)  # 止盈21%
-        stop_loss = config.get('stop_loss', -7)  # 止损7%
+        stop_loss = config.get('stop_loss', -6)  # 止损 %（负数；前端「止损比例（%）」填 6 ⇒ 存 -6）
         hold_period = config.get('hold_period', 10)
         
         # 获取移动止损配置（简化版）
         enable_trailing_stop = config.get('enable_trailing_stop', True)
-        base_stop_level = -6  # 基础止损固定为-6%
+        # ★【2026-11-30 修复】基础止损改为读 config（原硬编码 -6 ⇒ 前端「止损比例」对固定止损完全无效）
+        base_stop_level = stop_loss
         trailing_trigger_threshold = 5  # 触发移动止损的最低收益率（最高收益≥5%才启用移动止损）
         # ★★【2026-10-09 用户要求 ✓】**回撤比例已是「前端可设的参数」** ✗→✓
         #   · 键 ✓：`trailing_drawdown_pct`（%，**默认 8** ✓）—— 前端「回测配置」页
@@ -4171,8 +4172,8 @@ class BacktestEngine:
         #     `merge_backtest_defaults(config)` **自动并入** ✓（`:534-538` ✓）
         #     ⇒ 本行 `config.get(...)` 直接取到 ✓（**无需改本函数** ✗✓）；
         #   ⚠️ 与实盘**同一份** ✓（`strategy_runner` 同名键 ✓）
-        #   ⚠️ 相邻两个数**仍是硬编码** ✗✓（`base_stop_level=-6%` / 触发阈值 `5%`）
-        #     —— 本次**只**把「回撤比例」做成参数 ✓（用户口径 ✓）。
+        #   ⚠️【2026-11-30 更新】基础止损已接 `config['stop_loss']` ✓（不再硬编码 -6%）；
+        #     触发阈值 `5%` 仍是硬编码（本次未动）。
         trailing_drawdown_pct = config.get('trailing_drawdown_pct', 8)
         
         # 获取亏损冷却期配置
@@ -4304,6 +4305,7 @@ class BacktestEngine:
             
             # 初始化卖出决策
             sell_type = None
+            is_trailing = False   # 移动止损是否生效（供触发标签 / 判据留痕，不再靠比大小猜）
             reduce_quantity = 0
             sell_quantity = position['quantity']
             
@@ -4321,7 +4323,7 @@ class BacktestEngine:
                                 f"{signal_return_rate:.2f}% >= {take_profit}%")
                 else:
                     # 计算当前止损线
-                    current_stop = base_stop_level  # 默认使用基础止损-6%
+                    current_stop = base_stop_level  # 固定止损 = config['stop_loss']（负百分数）
                     stop_price = buy_price * (1 + base_stop_level / 100)
                     
                     if enable_trailing_stop:
@@ -4346,19 +4348,30 @@ class BacktestEngine:
                             _ts = for_backtest(trailing_drawdown_pct,
                                                current_date, config)
                             _eff_pct = _ts.get('pct', trailing_drawdown_pct)
-                            stop_price = current_highest_price * (1 - _eff_pct / 100)
-                            current_stop = (stop_price - buy_price) / buy_price * 100
+                            _ts_price = current_highest_price * (1 - _eff_pct / 100)
+                            _fixed_price = buy_price * (1 + base_stop_level / 100)
+                            # ★★【2026-11-30 用户口径 ✓】**固定止损与移动止损同时生效** ✗→✓
+                            #   用户原话 ✓："当触发移动止损时，固定止损依然生效，只要一个触发即可" ✓
+                            #   ⇒ 任一触发即卖 ⇒ 取**更紧（更高）**的一条；
+                            #     移动线只在其高于固定线时接管（否则固定线继续有效 ✓）。
+                            if _ts_price > _fixed_price:
+                                stop_price = _ts_price
+                                current_stop = (stop_price - buy_price) / buy_price * 100
+                                is_trailing = True
                             logger.info(f"  {stock_code} {stock_name} - 移动止损: "
                                         f"买入价={buy_price:.2f}, "
                                         f"最高价={current_highest_price:.2f}, "
                                         f"最高价收益率={highest_price_return:.2f}%, "
-                                        f"止损价={stop_price:.2f} [{describe(_ts)}]")
+                                        f"移动线={_ts_price:.2f} / 固定线={_fixed_price:.2f} "
+                                        f"⇒ 生效 {stop_price:.2f}"
+                                        f"（{'移动' if is_trailing else '固定'}）"
+                                        f" [{describe(_ts)}]")
                     
                     # 检查是否触发止损（包括移动止损），用前一日收盘价判定
                     # signal_close 为 None 时跳过止损判断（无前一日数据，避免前视偏差）
                     if signal_close is not None and signal_close > 0 and signal_close <= stop_price:
-                        sell_type = 'trailing_stop' if current_stop > stop_loss else 'stop_loss'
-                        logger.info(f"  {stock_code} {stock_name} - 触发{'移动' if current_stop > stop_loss else ''}止损: 信号价(前收) {signal_close:.2f} <= 止损价 {stop_price:.2f}")
+                        sell_type = 'trailing_stop' if is_trailing else 'stop_loss'
+                        logger.info(f"  {stock_code} {stock_name} - 触发{'移动' if is_trailing else ''}止损: 信号价(前收) {signal_close:.2f} <= 止损价 {stop_price:.2f}")
                 
                 # 2.5 ★★【2026-10-09 用户要求 ✓】**加仓标的专属止损**（**叠加** ✓，不取代任何规则 ✓）★★
                 #   用户原话 ✓："增加**加仓标的止损规则**，在现有已有的止损规则基础上，
@@ -4505,7 +4518,7 @@ class BacktestEngine:
                     try:
                         _why = []
                         _why.append(f"止盈: 最高价收益 {highest_price_return:.2f}% < {take_profit}% ✓")
-                        _stop_mode = ('移动' if current_stop > stop_loss else '固定')
+                        _stop_mode = ('移动' if is_trailing else '固定')
                         _why.append(f"止损: 判定价(T-1收盘) {signal_close} > 止损价 {stop_price:.2f}"
                                     f"（{_stop_mode}）✓")
                         _why.append("加仓标的止损: " + (
