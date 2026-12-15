@@ -844,8 +844,11 @@ def get_stock_detail(code):
                 'J': round(kdj_row['J'], 2) if pd.notna(kdj_row['J']) else None
             })
         
-        return jsonify({'success': True, 'code': code, 'data': data,
-                        'td9_meta': td9_meta})
+        stock_name = db_manager.get_stock_name(code)
+
+        return jsonify({'success': True, 'code': code, 'stock_name': stock_name, 
+                        'data': data, 'td9_meta': td9_meta})
+    
     except Exception as e:
         logger.error(f"获取股票详情失败: {e}")
         return jsonify({'success': False, 'error': str(e)})
