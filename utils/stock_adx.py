@@ -41,14 +41,40 @@ logger = logging.getLogger(__name__)
 
 TABLE = 'stock_kline'
 ADX_COLUMN = 'adx'
+DI_COLUMNS = ('plus_di', 'minus_di')
 DEFAULT_PERIOD = 14
 
 #: 每次提交的行数 ✓（避免超长事务 ✓）
 BATCH_SIZE = 200_000
 
 
+def compute_all(df: pd.DataFrame, period: int = DEFAULT_PERIOD) -> pd.DataFrame:
+    """单股 K线 → `adx / plus_di / minus_di` 三列 ✓（index 与入参对齐 ✓）
+
+    三列全部来自 `utils.technical.ADX` 同一轮 Wilder 递推（**唯一实现** ✓），
+    并统一将前 `warmup_bars(period)` 根（默认 120）置 `NaN` ⇒ 落库为 NULL。
+    """
+    if df is None or df.empty:
+        return pd.DataFrame(columns=[ADX_COLUMN, *DI_COLUMNS], dtype='float64')
+    out = ADX(df, period)
+    if isinstance(out, pd.DataFrame):
+        data = {c: out[c] if c in out.columns else pd.Series(index=df.index, dtype='float64')
+                for c in (ADX_COLUMN, *DI_COLUMNS)}
+    else:                                      # 兼容历史仅返回 Series 的实现
+        data = {ADX_COLUMN: out}
+        for c in DI_COLUMNS:
+            data[c] = pd.Series(float('nan'), index=getattr(out, 'index', df.index))
+    res = pd.DataFrame({c: pd.to_numeric(s, errors='coerce').astype(float)
+                        for c, s in data.items()}, index=df.index)
+    n_warm = min(warmup_bars(period), len(res))
+    if n_warm > 0:
+        res = res.copy()
+        res.iloc[:n_warm] = float('nan')       # 预热期 ⇒ NaN ⇒ 落库为 NULL ✓（不臆造 0 ✗）
+    return res
+
+
 def compute(df: pd.DataFrame, period: int = DEFAULT_PERIOD) -> pd.Series:
-    """单股 K线 → `adx` ✓（返回 Series，index 与入参对齐 ✓）
+    """单股 K线 → `adx` 序列 ✓（返回 Series，index 与入参对齐 ✓）
 
     ⚠️ **前 `warmup_bars()` 根强制置 `NaN`** ✗✓（= **120** ✓，M1 实测标定 ✓）：
     系统实现会**提前出值** ✗，但那些值**未收敛** ✗（实测 bar 60~90 处偏差仍达 **3.19** ✗，
@@ -57,37 +83,37 @@ def compute(df: pd.DataFrame, period: int = DEFAULT_PERIOD) -> pd.Series:
     """
     if df is None or df.empty:
         return pd.Series(dtype='float64')
-    out = ADX(df, period)
-    s = out['adx'] if isinstance(out, pd.DataFrame) else out
-    s = pd.to_numeric(s, errors='coerce').astype(float)
-    n_warm = min(warmup_bars(period), len(s))
-    if n_warm > 0:
-        s = s.copy()
-        s.iloc[:n_warm] = float('nan')          # 预热期 ⇒ NaN ⇒ 落库为 NULL ✓（不臆造 0 ✗）
-    return s
+    return compute_all(df, period)[ADX_COLUMN]
 
 
 def ensure_column(conn: sqlite3.Connection) -> bool:
-    """**幂等**确保 `stock_kline.adx` 存在 ✓（**使用点自愈** ✓，与启动迁移**同一实现** ✓）
+    """**幂等**确保 `stock_kline.adx/plus_di/minus_di` 存在 ✓（**使用点自愈** ✓，与启动迁移**同一实现** ✓）
 
     ⚠️ 为什么必须有它 ✗✓（**2026-09-27 实测发现** ✓）：
       `utils/db_initializer` 里**迁移先于 `DataSql.sql`** 执行 ✗ ⇒ **全新库**在迁移那一刻
       `stock_kline` **还不存在** ✗ ⇒ 加列迁移返回 `skipped` ✗ ⇒ 随后建表出来**没有 `adx` 列** ✗
       ⇒ 只能**等下一次启动**才补上 ✗ —— 而**首次日更**的第 5.5 步会因
       `no such column: adx` ✗ **直接失败** ✗✓（不是"没数据"，是**报错** ✗）。
+      2026-12-15 七态需求新增 `plus_di/minus_di`，同样在此兜底。
 
     ⇒ 故在使用点再兜一次 ✓（成本 = 一次 `PRAGMA table_info` ✓，可忽略 ✓）；
       且复用 `schema_migrations` 的实现 ✓（**不**在这里另写一份 DDL ✗ —— 单一事实源 ✓）。
     """
     try:
-        from utils.schema_migrations import migrate_stock_kline_adx
+        from utils.schema_migrations import (migrate_stock_kline_adx,
+                                             migrate_stock_kline_di)
         action = (migrate_stock_kline_adx(conn) or {}).get('action')
-        if action in ('added', 'noop'):
-            return True
-        logger.warning(f'[StockADX] `{TABLE}.{ADX_COLUMN}` 不可用（action={action} ✗）')
-        return False
+        if action not in ('added', 'noop'):
+            logger.warning(f'[StockADX] `{TABLE}.{ADX_COLUMN}` 不可用（action={action} ✗）')
+            return False
+        action_di = (migrate_stock_kline_di(conn) or {}).get('action')
+        if action_di not in ('added', 'noop'):
+            logger.warning(f'[StockADX] `{TABLE}.{"/".join(DI_COLUMNS)}` 不可用'
+                           f'（action={action_di} ✗）')
+            return False
+        return True
     except Exception as e:
-        logger.error(f'[StockADX] 确保 `{TABLE}.{ADX_COLUMN}` 列失败 ✗: {e}')
+        logger.error(f'[StockADX] 确保 `{TABLE}.{ADX_COLUMN}/DI` 列失败 ✗: {e}')
         return False
 
 
@@ -142,18 +168,25 @@ def update_codes(conn: sqlite3.Connection, codes: Iterable[str],
         for code, g in df.groupby('code', sort=False):
             try:
                 g = g.sort_values('date')                      # 升序 ✓（因果 ✓）
-                adx = compute(g, period)
-                for d, v in zip(g['date'].tolist(), adx.tolist()):
+                vals = compute_all(g, period)
+                adx_list = vals[ADX_COLUMN].tolist()
+                plus_list = vals['plus_di'].tolist()
+                minus_list = vals['minus_di'].tolist()
+                for d, a, p, m in zip(g['date'].tolist(), adx_list, plus_list, minus_list):
                     # 预热期/异常 ⇒ 写 NULL ✓（**不臆造 0** ✗，§5.2 ✓）
-                    payload.append((None if (v is None or v != v) else float(v),
-                                    str(code), str(d)))
+                    payload.append((
+                        None if (a is None or a != a) else float(a),
+                        None if (p is None or p != p) else float(p),
+                        None if (m is None or m != m) else float(m),
+                        str(code), str(d)))
             except Exception as e:
                 logger.warning(f'[StockADX] {code} 计算失败 ✗: {e}')
                 failed[str(code)] = str(e)
 
         if payload:
             conn.executemany(
-                f'UPDATE {TABLE} SET {ADX_COLUMN}=? WHERE code=? AND date=?', payload)
+                f'UPDATE {TABLE} SET {ADX_COLUMN}=?, plus_di=?, minus_di=? '
+                f'WHERE code=? AND date=?', payload)
             conn.commit()
             n_rows += len(payload)
 
@@ -246,6 +279,8 @@ def _all_codes(conn: sqlite3.Connection) -> List[str]:
 
 #: 单股 `(date, adx)` 全历史缓存 ✓（进程内 ✓，每只只查一次 ✓）
 _ADX_ROWS_CACHE: Dict[str, List[tuple]] = {}
+#: 单股 `(date, adx, plus_di, minus_di, close)` 全历史缓存 ✓（七态个股判定用 ✓）
+_ADX_DI_ROWS_CACHE: Dict[str, List[tuple]] = {}
 #: ★【2026-09-30 用户要求 ✓】单股 `(date, close)` 全历史缓存 ✓（**同一张表** `stock_kline` ✓
 #:   ⇒ 与 `adx` **同源** ✓、不联网 ✓、不新增采集 ✓）—— 供「个股放行 `close(T-1) > MA20`」✓
 _CLOSE_ROWS_CACHE: Dict[str, List[tuple]] = {}
@@ -320,9 +355,79 @@ def fetch_close_rows(stock_code: str, conn: sqlite3.Connection = None,
     return rows
 
 
+def fetch_adx_di_rows(stock_code: str, conn: sqlite3.Connection = None,
+                      use_cache: bool = True) -> List[tuple]:
+    """取该股全历史 `(date, adx, plus_di, minus_di, close)` ✓（**升序** ✓，含 NULL 行 ✓）
+
+    供个股七态判定使用（2026-12-15）；调用方按信号日截断（含当日 ✓），
+    不在缓存里做截断（防前视 ✓）。
+    """
+    code = normalize_code(stock_code)
+    if not code:
+        return []
+    if use_cache and code in _ADX_DI_ROWS_CACHE:
+        return _ADX_DI_ROWS_CACHE[code]
+    rows: List[tuple] = []
+    try:
+        if conn is None:
+            from utils.global_db import get_global_db
+            conn = get_global_db().connect()
+        rows = [(str(r[0]), r[1], r[2], r[3], r[4]) for r in conn.execute(
+            f'SELECT date, {ADX_COLUMN}, plus_di, minus_di, close '
+            f'FROM {TABLE} WHERE code=? ORDER BY date', (code,))]
+    except Exception as e:
+        logger.warning(f'[StockADX] 读取 {code} 的 adx/di 失败 ✗（按"无数据"处理 ✓）: {e}')
+        rows = []
+    if use_cache:
+        _ADX_DI_ROWS_CACHE[code] = rows
+    return rows
+
+
+def di_missing_stats(conn: sqlite3.Connection) -> Dict:
+    """体检个股 DI 列就绪情况（供老库升级自动回填；只读 ✓）
+
+    判据：凡 `adx IS NOT NULL` 的行都必须同时有 `plus_di/minus_di`；
+    预热期 `adx IS NULL` 的行 DI 也允许 NULL（与 ADX 同预热）。
+    """
+    out = {'ready': False, 'rows': 0, 'missing_rows': 0, 'codes': [], 'ok': False,
+           'note': ''}
+    try:
+        exists = conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+            (TABLE,)).fetchone()[0]
+        if not exists:
+            out['note'] = f'表 {TABLE} 不存在'
+            return out
+        cols = {r[1] for r in conn.execute(f'PRAGMA table_info({TABLE})')}
+        need = {ADX_COLUMN, *DI_COLUMNS}
+        if not need <= cols:
+            out['note'] = f'缺列: {sorted(need - cols)}'
+            return out
+        out['ready'] = True
+        row = conn.execute(
+            f'SELECT COUNT(*), SUM(CASE WHEN {ADX_COLUMN} IS NOT NULL AND '
+            f'  (plus_di IS NULL OR minus_di IS NULL) THEN 1 ELSE 0 END) '
+            f'FROM {TABLE}').fetchone()
+        out['rows'] = int(row[0] or 0)
+        out['missing_rows'] = int(row[1] or 0)
+        cur = conn.execute(
+            f'SELECT DISTINCT code FROM {TABLE} WHERE {ADX_COLUMN} IS NOT NULL AND '
+            f'(plus_di IS NULL OR minus_di IS NULL) ORDER BY code')
+        out['codes'] = [str(r[0]) for r in cur.fetchall()]
+        out['ok'] = out['missing_rows'] == 0
+        out['note'] = ('DI 已就绪 ✓' if out['ok']
+                       else f'DI 缺口 {out["missing_rows"]} 行 / {len(out["codes"])} 只')
+        return out
+    except Exception as e:
+        out['note'] = f'检查异常: {type(e).__name__}: {str(e)[:120]}'
+        logger.warning(f'[StockADX] DI 就绪体检失败 ✗: {e}')
+        return out
+
+
 def clear_adx_cache() -> None:
     """清空缓存 ✓（回测/长驻进程按需调用 ✓；日更后应清 ✓）"""
     _ADX_ROWS_CACHE.clear()
+    _ADX_DI_ROWS_CACHE.clear()
     _CLOSE_ROWS_CACHE.clear()             # ★ 收盘序列同清 ✓（2026-09-30 ✓）
 
 

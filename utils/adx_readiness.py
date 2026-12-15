@@ -37,6 +37,7 @@
 import json
 import logging
 import os
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -298,6 +299,166 @@ def ensure_stock_adx(conn, *, chunk_size: int = 200, max_codes: Optional[int] = 
         return out
     finally:
         out['elapsed'] = round(time.time() - t0, 1)
+
+
+# ================================================================ 个股 DI（七态升级自动回填）
+_DI_BACKFILL_LOCK = threading.Lock()
+_DI_BACKFILL_RUNNING = False
+
+
+def check_stock_di(conn) -> Dict:
+    """**只读体检**个股 `plus_di/minus_di` 覆盖 ✓（七态升级用）
+
+    判据：凡 `adx IS NOT NULL` 的行都必须同时有 DI（与 ADX 同预热）；
+    缺列 ⇒ `ready=False, ok=False`（需启动迁移先加列）。
+    """
+    from utils.stock_adx import di_missing_stats
+    st = di_missing_stats(conn)
+    return {'ok': bool(st.get('ok')), 'ready': bool(st.get('ready')),
+            'rows': int(st.get('rows') or 0),
+            'missing_rows': int(st.get('missing_rows') or 0),
+            'codes': list(st.get('codes') or []), 'note': st.get('note', '')}
+
+
+def ensure_stock_di(conn, *, chunk_size: int = 200, progress=None) -> Dict:
+    """**保障**个股 DI 就绪 ✓：有缺口才回填（复用 `backfill_all` 全历史重算 ✓ 幂等 ✓）
+
+    2026-12-15 七态需求：老用户升级自动完成 DI 回填，无需手工脚本。
+    """
+    from utils.stock_adx import (backfill_all, clear_adx_cache,
+                                 di_missing_stats, ensure_column,
+                                 is_daily_update_enabled, record_failures)
+
+    t0 = time.time()
+    out = {'ok': False, 'skipped': False, 'note': '', 'before': {}, 'after': {},
+           'codes': 0, 'updated_rows': 0, 'failed': {}, 'elapsed': 0.0}
+    if not is_daily_update_enabled():
+        out.update({'skipped': True,
+                    'note': 'update.stock_adx.enabled=false ⇒ 跳过 DI 回填 ✓'})
+        out['elapsed'] = round(time.time() - t0, 1)
+        return out
+    try:
+        if not ensure_column(conn):
+            out['note'] = '确保 stock_kline DI 列失败 ✗（无法自动回填 ✓）'
+            return out
+        before = di_missing_stats(conn)
+        out['before'] = {'rows': before.get('rows', 0),
+                         'missing_rows': before.get('missing_rows', 0),
+                         'codes': len(before.get('codes') or [])}
+        if before.get('ok'):
+            out.update({'ok': True, 'note': 'DI 无缺口 ✓（未触发任何重算 ✓）'})
+            out['after'] = dict(out['before'])
+            return out
+        codes = list(before.get('codes') or [])
+        if not codes:
+            out['note'] = '体检报 DI 缺口但清单为空 ✗（请自查 ✓）'
+            logger.error(f'[ADX就绪] {out["note"]}')
+            return out
+        _emit(progress, f'· 个股DI：体检发现缺口 ⇒ 回填 {len(codes)} 只（每只从全历史递推 ✓）')
+        res = backfill_all(conn, codes=codes, chunk_size=int(chunk_size or 0))
+        out.update({'codes': len(codes),
+                    'updated_rows': res.get('updated_rows', 0),
+                    'failed': res.get('failed') or {}})
+        if out['failed']:
+            try:
+                record_failures(conn, out['failed'], data_type='stock_adx')
+            except Exception as e:
+                logger.warning(f'[ADX就绪] DI 回填失败登记异常（忽略 ✓）: {e}')
+        try:
+            clear_adx_cache()
+        except Exception:
+            pass
+        after = di_missing_stats(conn)
+        out['after'] = {'rows': after.get('rows', 0),
+                        'missing_rows': after.get('missing_rows', 0),
+                        'codes': len(after.get('codes') or [])}
+        out['ok'] = bool(after.get('ok'))
+        out['note'] = ('DI 回填后缺口已清零 ✓' if out['ok']
+                       else f'DI 回填后仍有 {out["after"]["missing_rows"]} 行缺口 ✗')
+        _emit(progress, f'· 个股DI：{out["note"]}（重算 {out["codes"]} 只 / '
+                        f'{out["updated_rows"]} 行 ✓，失败 {len(out["failed"])} 只 ✗）')
+        return out
+    except Exception as e:
+        out['note'] = f'执行异常 ✗: {type(e).__name__}: {str(e)[:120]}'
+        logger.warning(f'[ADX就绪] 个股 DI 保障失败 ✗: {e}', exc_info=True)
+        return out
+    finally:
+        out['elapsed'] = round(time.time() - t0, 1)
+
+
+def trigger_di_backfill_if_needed(conn=None, *, background: bool = True,
+                                  progress=None) -> Dict:
+    """老用户升级自动完成：发现 DI 缺口 ⇒ 自动回填 ✓
+
+    · `background=True`（启动路径默认）：启动守护线程（自建连接）回填，不阻塞 Web 启动；
+    · `background=False`：同步回填（测试 / 手动触发用）；
+    · 幂等：DI 已就绪 / 列未就绪 / 开关关闭 ⇒ 不做任何重算。
+    """
+    global _DI_BACKFILL_RUNNING
+    own = False
+    try:
+        if conn is None:
+            from utils.global_db import get_global_db
+            conn = get_global_db().connect()
+            own = True
+        from utils.stock_adx import di_missing_stats
+        info = di_missing_stats(conn)
+        if not info.get('ready'):
+            return {'scheduled': False, 'reason': f'DI 列未就绪: {info.get("note")}',
+                    'info': info}
+        if info.get('ok'):
+            return {'scheduled': False, 'reason': 'DI 已就绪', 'info': info}
+        if not _stock_adx_cfg().get('enabled', True):
+            return {'scheduled': False, 'reason': 'update.stock_adx.enabled=false',
+                    'info': info}
+        if not background:
+            res = ensure_stock_di(conn, progress=progress)
+            return {'scheduled': True, 'background': False,
+                    'ok': bool(res.get('ok')), 'result': res, 'info': info}
+        with _DI_BACKFILL_LOCK:
+            if _DI_BACKFILL_RUNNING:
+                return {'scheduled': False, 'reason': 'DI 回填已在进行', 'info': info}
+            _DI_BACKFILL_RUNNING = True
+
+        def _task():
+            global _DI_BACKFILL_RUNNING
+            tconn = None
+            try:
+                from utils.global_db import get_global_db
+                tconn = get_global_db().connect()
+                logger.warning(
+                    f'[ADX就绪] 检测到老库升级缺 DI（{info.get("missing_rows")} 行 / '
+                    f'{len(info.get("codes") or [])} 只）⇒ 自动后台回填开始 ✓')
+                res = ensure_stock_di(tconn, progress=progress)
+                if res.get('ok'):
+                    logger.warning(
+                        f'[ADX就绪] DI 自动后台回填完成 ✓（{res.get("codes")} 只 / '
+                        f'{res.get("updated_rows")} 行 / {res.get("elapsed")}s）')
+                else:
+                    logger.error(f'[ADX就绪] DI 自动后台回填未完成 ✗: {res.get("note")}')
+            except Exception as e:
+                logger.error(f'[ADX就绪] DI 自动后台回填异常 ✗: {e}', exc_info=True)
+            finally:
+                try:
+                    if tconn is not None:
+                        tconn.close()
+                except Exception:
+                    pass
+                with _DI_BACKFILL_LOCK:
+                    _DI_BACKFILL_RUNNING = False
+
+        t = threading.Thread(target=_task, name='stock-di-backfill', daemon=True)
+        t.start()
+        return {'scheduled': True, 'background': True, 'info': info}
+    except Exception as e:
+        return {'scheduled': False,
+                'reason': f'触发异常: {type(e).__name__}: {str(e)[:120]}'}
+    finally:
+        if own and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 # ================================================================ 指数 ADX
@@ -563,7 +724,8 @@ def ensure_all(conn, *, scope: str = 'update', progress=None) -> Dict:
     """
     t0 = time.time()
     out = {'scope': scope, 'ok': True, 'elapsed': 0.0, 'stock_adx': None,
-           'index_adx': None, 'crowding': None, 'selfcheck': None, 'note': ''}
+           'stock_di': None, 'index_adx': None, 'crowding': None,
+           'selfcheck': None, 'note': ''}
 
     # ① 作用域开关 ✓（关掉 ⇒ **只体检** ✓，绝不静默跳过 ✗）
     enabled = _scope_enabled(scope)
@@ -575,6 +737,9 @@ def ensure_all(conn, *, scope: str = 'update', progress=None) -> Dict:
         # ② 个股 ADX ✓（本地、无网 ✓ ⇒ 放最前面 ✓）
         out['stock_adx'] = (check_stock_adx(conn) if read_only
                             else ensure_stock_adx(conn, progress=progress))
+        # ②-b 个股 DI ✓（2026-12-15 七态：老库升级自动回填 ✓）
+        if not read_only:
+            out['stock_di'] = ensure_stock_di(conn, progress=progress)
         # ③ 指数 ADX ✓（需联网 ✓；只读模式下**绝不**联网 ✗）
         out['index_adx'] = (check_index_adx(conn) if read_only
                             else ensure_index_adx(conn, progress=progress))
@@ -588,7 +753,7 @@ def ensure_all(conn, *, scope: str = 'update', progress=None) -> Dict:
             out['selfcheck'] = run_selfcheck(conn)
         # ⑥ 汇总 ✓（**任何一项不过 ⇒ 整体不 ok** ✓，但**不抛** ✗）
         out['ok'] = all(bool((out[k] or {}).get('ok'))
-                        for k in ('stock_adx', 'index_adx', 'crowding')
+                        for k in ('stock_adx', 'stock_di', 'index_adx', 'crowding')
                         if out[k] is not None)
         if out['selfcheck'] is not None:
             out['ok'] = out['ok'] and bool(out['selfcheck'].get('ok'))
@@ -650,6 +815,17 @@ def startup_check(conn=None) -> Dict:
             conn = get_global_db().connect()
             own = True
         res = ensure_all(conn, scope='startup')
+        # 2026-12-15 七态升级：启动体检仍只读；若老库已加 DI 列但缺值，
+        # 触发后台线程自动回填（不阻塞 Web 启动、不联网、幂等）。
+        try:
+            di_res = trigger_di_backfill_if_needed(conn, background=True)
+            if di_res.get('scheduled'):
+                res['di_backfill'] = di_res
+                logger.warning(
+                    f'[ADX就绪] 启动检测到 DI 缺口 ⇒ 已启动后台自动回填 ✓'
+                    f'（{di_res.get("info", {}).get("missing_rows", 0)} 行）')
+        except Exception as e:
+            logger.warning(f'[ADX就绪] 启动触发 DI 后台回填失败（忽略 ✓）: {e}')
         if not res.get('ok'):
             # ⚠️ 启动期**只告警** ✓（不能因为缺数据就让 Web 起不来 ✗）
             logger.warning(

@@ -196,6 +196,73 @@ def migrate_stock_kline_adx(conn: sqlite3.Connection) -> Dict:
         return res
 
 
+# ---------------------------------------------------------------- 2026-12-15 七态
+#: 个股 DMI 方向列（七态判定必需：DI差=plus_di-minus_di）
+#:   与 `stock_kline.adx` 相同：**只加列不改列**、**不落数据**（由 `utils/stock_adx.py` 回填/日更）
+#:   顺序必须与 `data/DataSql.sql` 建表列顺序一致：adx → plus_di → minus_di
+STOCK_KLINE_DI_COLUMNS = (
+    ('plus_di', 'REAL', '个股+DI（DMI方向指标）'),
+    ('minus_di', 'REAL', '个股-DI（DMI方向指标）'),
+)
+
+
+def needs_stock_kline_di(conn: sqlite3.Connection) -> bool:
+    """**预检** ✓：`stock_kline` 存在但**缺任一 DI 列** ⇒ 需要迁移 ✓"""
+    try:
+        if not _table_exists(conn, STOCK_KLINE_TABLE):
+            return False
+        cols = _columns(conn, STOCK_KLINE_TABLE)
+        return any(c not in cols for c, _t, _d in STOCK_KLINE_DI_COLUMNS)
+    except Exception:
+        return False
+
+
+def migrate_stock_kline_di(conn: sqlite3.Connection) -> Dict:
+    """给 `stock_kline` 加 `plus_di/minus_di` 两列 ✓（幂等 ✓ 只加列不改列 ✓）
+
+    · 元数据操作：SQLite `ADD COLUMN` 不重写数据；
+    · 不落数据：数值由 `utils/stock_adx.py` 全量回填 / 日更写入；
+    · 老用户升级自动执行：已注册到启动迁移 `MIGRATIONS`；
+      回填由 `utils/adx_readiness.py::ensure_stock_di` / 启动后台任务自动完成。
+    """
+    res = {'action': 'noop', 'rows_before': -1, 'rows_after': -1, 'note': ''}
+    try:
+        if not _table_exists(conn, STOCK_KLINE_TABLE):
+            res['action'] = 'skipped'
+            res['note'] = f'{STOCK_KLINE_TABLE} 不存在（新库由 DataSql.sql 建表 ✓）'
+            return res
+        have = _columns(conn, STOCK_KLINE_TABLE)
+        missing = [(c, t, d) for c, t, d in STOCK_KLINE_DI_COLUMNS if c not in have]
+        if not missing:
+            res['note'] = '已有 plus_di/minus_di 列 ⇒ 无需迁移 ✓'
+            return res
+
+        res['rows_before'] = _count(conn, STOCK_KLINE_TABLE)
+        added = []
+        for col, typ, _desc in missing:
+            conn.execute(f'ALTER TABLE {STOCK_KLINE_TABLE} ADD COLUMN {col} {typ}')
+            added.append(col)
+        conn.commit()
+        res['action'] = 'added'
+        res['rows_after'] = _count(conn, STOCK_KLINE_TABLE)
+        res['note'] = (f'已加列 {added} ✓（元数据操作不重写数据 ✓）；'
+                       f'数值待 utils/stock_adx.py 自动回填（stock_kline_add_di）')
+        logger.warning(
+            f'【启动迁移】`{STOCK_KLINE_TABLE}` 已新增 DI 列 {added} ✓'
+            f'（{res["rows_before"]} 行未重写 ✓）；将自动触发 DI 回填 ✓')
+        return res
+    except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        res['action'] = 'error'
+        res['note'] = f'加列失败 ✗: {e}'
+        logger.error(f'【启动迁移】`{STOCK_KLINE_TABLE}` 加 DI 列失败 ✗: {e}',
+                     exc_info=True)
+        return res
+
+
 # ============================================================================
 # ★★【2026-10-10 用户要求 ✓】**板块拥挤度：给 `market_index_adx` 就地加 4 列** ✗→✓ ★★
 #   用户原话 ✓："**不应该新建表，应该在 market_index_adx 上增加字段即可**" ✓
@@ -289,6 +356,7 @@ MIGRATIONS = (
     ('announcement_table_rename', migrate_announcement_table,
      needs_announcement_migration),
     ('stock_kline_add_adx', migrate_stock_kline_adx, needs_stock_kline_adx),
+    ('stock_kline_add_di', migrate_stock_kline_di, needs_stock_kline_di),
     ('market_index_adx_add_crowding', migrate_market_index_adx_crowding,
      needs_market_index_adx_crowding),
 )

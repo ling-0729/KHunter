@@ -449,12 +449,18 @@ CREATE TABLE IF NOT EXISTS stock_kline (
     adx REAL,
     -- adx: 个股ADX（DMI体系趋势强度），类型REAL，可选（NULL=预热期/样本不足，非故障）
     --   【2026-09-27 §5.1/§5.2】ADX M2 落地：本列由 utils/stock_adx.py 逐日重算（日更第5.5步）
-    --   ⚠️ 必须**保持在最后**（与 ALTER TABLE ADD COLUMN 的追加位置一致）：
-    --      新库（靠本 DDL ✓）与老库（靠启动迁移 stock_kline_add_adx ✓）的列顺序必须相同，
-    --      否则 PRAGMA table_info 顺序不一致，会让"位置解包 SELECT *"类代码踩坑
+    --   ⚠️ 与 plus_di/minus_di 一起位于表末尾（追加顺序：adx → plus_di → minus_di）：
+    --      新库（靠本 DDL ✓）与老库（靠启动迁移 stock_kline_add_adx + stock_kline_add_di ✓）
+    --      的列顺序必须相同，否则 PRAGMA table_info 顺序不一致，会让"位置解包 SELECT *"类代码踩坑
     --   ⚠️ 与 utils/schema_migrations.py::migrate_stock_kline_adx 必须**同时**提供该列
     --      （新库走 DDL ⇒ 迁移预检为 False 不重复动手；老库走迁移 ⇒ 本行对其无影响）
     --   ⚠️ 预热期（前 120 根）为 NULL 是**正常**的（not_applicable），闸门 check_adx 已按此归因
+    plus_di REAL,
+    -- plus_di: 个股+DI（DMI体系方向指标），类型REAL，可选（NULL=预热期/样本不足）
+    --   【2026-12-15 七态】与 adx 同轮计算（周期14）；DI差=plus_di-minus_di，用于趋势方向确认
+    minus_di REAL,
+    -- minus_di: 个股-DI（DMI体系方向指标），类型REAL，可选（NULL=预热期/样本不足）
+    --   【2026-12-15 七态】与 plus_di 同轮计算；保持在表末尾（与迁移追加顺序一致）
     UNIQUE(code, date)
     -- 股票代码、日期的组合唯一
 );
