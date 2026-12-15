@@ -81,10 +81,20 @@ export function getSelectedStrategiesAndLogic() {
 }
 
 /**
+ * 获取选中的交易所板块
+ * @returns {string[]} 未勾选时返回空数组，表示不过滤
+ */
+export function getSelectedBoardFilters() {
+    const checkboxes = document.querySelectorAll('#board-filter-list input[name="board-filter"]:checked');
+    return Array.from(checkboxes).map(cb => cb.value);
+}
+
+/**
  * 确认策略选择
  */
 export async function confirmStrategySelection() {
     const { strategies, logic } = getSelectedStrategiesAndLogic();
+    const boardFilters = getSelectedBoardFilters();
     
     if (strategies.length === 0) {
         alert('请至少选择一个策略');
@@ -103,7 +113,7 @@ export async function confirmStrategySelection() {
 
     console.log('最终选股日期:', selectionDate);
     closeStrategyModal();
-    executeSelectionWithStrategies(strategies, logic, selectionDate);
+    executeSelectionWithStrategies(strategies, logic, selectionDate, boardFilters);
 }
 
 /**
@@ -134,8 +144,9 @@ export function deselectAllStrategies() {
  * @param {Array} strategies - 策略列表
  * @param {string} logic - 逻辑（OR/AND）
  * @param {string} selectionDate - 选股日期，格式为YYYY-MM-DD，null表示使用最新数据
+ * @param {string[]} boardFilters - 勾选的交易所板块，空数组表示不过滤
  */
-export async function executeSelectionWithStrategies(strategies, logic = 'or', selectionDate = null) {
+export async function executeSelectionWithStrategies(strategies, logic = 'or', selectionDate = null, boardFilters = []) {
     // 缓存选股日期，供手动保存使用
     lastSelectionDate = selectionDate;
     
@@ -157,7 +168,7 @@ export async function executeSelectionWithStrategies(strategies, logic = 'or', s
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 10800000);
         
-        const requestBody = { strategies: strategies, logic: logic, end_date: selectionDate };
+        const requestBody = { strategies: strategies, logic: logic, end_date: selectionDate, board_filters: boardFilters };
         console.log('发送请求体:', JSON.stringify(requestBody));
         
         const response = await fetch('/api/select', {

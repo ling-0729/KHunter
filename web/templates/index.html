@@ -2531,6 +2531,19 @@
                     <button class="btn btn-sm" onclick="selectAllStrategies()" style="padding: 8px 16px; background-color: #3b82f6; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; white-space: nowrap;">全选</button>
                     <button class="btn btn-sm" onclick="deselectAllStrategies()" style="padding: 8px 16px; background-color: #6b7280; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; white-space: nowrap;">反选</button>
                 </div>
+                <div class="board-filter" style="margin-bottom: 20px;">
+                    <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px;">
+                        <label style="font-weight: 600;">板块过滤：</label>
+                        <span class="text-muted" style="font-size:12px;">不勾选表示不过滤</span>
+                    </div>
+                    <div id="board-filter-list" style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px;">
+                        <label><input type="checkbox" name="board-filter" value="sh_main"> 上交所主板</label>
+                        <label><input type="checkbox" name="board-filter" value="sh_kcb"> 上交所科创板</label>
+                        <label><input type="checkbox" name="board-filter" value="sz_main"> 深交所主板</label>
+                        <label><input type="checkbox" name="board-filter" value="sz_cyb"> 深交所创业板</label>
+                        <label><input type="checkbox" name="board-filter" value="bj"> 北交所</label>
+                    </div>
+                </div>
                 <div class="strategy-list" id="strategy-list">
                     <!-- 动态生成 -->
                 </div>
