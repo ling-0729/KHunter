@@ -335,6 +335,109 @@ def format_gate_result(gate: Dict) -> str:
             f"（{gate.get('reason') or '-'}）")
 
 
+#: ★【2026-12-17 用户要求】个股层七态强制清仓卖出类型（与大盘 `regime7_force_clear` 区分归因）
+SELL_TYPE_STOCK_REGIME7_FORCE_CLEAR = 'stock_regime7_force_clear'
+
+
+def stock_regime7_state(stock_code: str, signal_date: Optional[str] = None,
+                        config: Optional[Dict] = None, *,
+                        include_signal_day: Optional[bool] = None,
+                        df: Optional[pd.DataFrame] = None,
+                        use_db: bool = True) -> Dict:
+    """单只个股在信号日的七态判定（供个股层清仓链路复用同一取数/状态机）
+
+    时点口径（与买入闸门同一解析器，绝不分叉）：
+      · `include_signal_day` 缺省 ⇒ `resolve_use_signal_day(config)`；
+        显式 True（实盘：信号日 T 盘后，取 `date <= T`）；
+        显式 False（回测：`signal_date` = 执行日 T，取 `date < T`，即 T-1 及之前）；
+      · df 快路径：`exclude_last = not include_signal_day`（回测丢最后一根 = T；实盘保留当天）；
+      · 缺数据 / DI 未就绪 / 回放异常 / 数据不足 ⇒ `error` 非空且 `force_clear=False`
+        （卖出方向保守：缺数据不砍仓，绝不凭缺数据误清仓）。
+
+    Args:
+        stock_code: 股票代码（可带后缀，取数层归一化）
+        signal_date: 回测 = 执行日 T（取 `< T`）；实盘 = 信号日 T（取 `<= T`）
+        config: 配置（七态参数解析与 `resolve_use_signal_day` 共用）
+        include_signal_day: 显式时点覆盖（None = 按配置解析）
+        df: 可选快路径 K 线（须带齐 adx/plus_di/minus_di/close 才使用，否则回落库）
+        use_db: 缺列或未传 df 时是否允许取库（默认 True）
+
+    Returns:
+        `{'state','state_date','direction','phase','adx','adx_dir','di_diff',
+          'allow_buy','allow_add','force_clear','error','basis','source'}`
+    """
+    out: Dict[str, Any] = {
+        'state': '', 'state_date': '', 'direction': '', 'phase': '',
+        'adx': None, 'adx_dir': '', 'di_diff': None,
+        'allow_buy': False, 'allow_add': False, 'force_clear': False,
+        'error': '', 'basis': '', 'source': '',
+    }
+    try:
+        today = (resolve_use_signal_day(config) if include_signal_day is None
+                 else bool(include_signal_day))
+        rows: List[Dict] = []
+        source = ''
+        # ① 快路径：df 带齐所需列 ⇒ 直接用（不回库）
+        if df is not None and all(c in getattr(df, 'columns', [])
+                                  for c in _REQUIRED_COLUMNS):
+            rows = _rows_from_df(df, exclude_last=not today)
+            source = 'df'
+        elif use_db:
+            rows = _rows_from_db(stock_code, signal_date,
+                                 include_signal_day=today)
+            source = 'db'
+        else:
+            out['error'] = '缺少 adx/plus_di/minus_di/close 列且禁止取库'
+            return out
+        out['source'] = source
+        if not rows:
+            out['error'] = f'无个股 ADX/DI 数据（信号日={signal_date or "-"}）'
+            return out
+        # ② DI 就绪检查（与买入闸门同一口径）
+        bad_di = _di_missing_rows(rows)
+        if bad_di > 0:
+            out['error'] = f'个股 DI 未就绪/回填中（{bad_di} 行缺 plus_di/minus_di）'
+            return out
+        # ③ 与大盘共用同一套七态参数与状态机（唯一实现）
+        from trading.index_adx_filter import resolve_regime7_rules
+        params = resolve_regime7_rules(config)['params']
+        need_bars = max(int(params.price_lookback or 1),
+                        int(params.ma_period or 1), 1)
+        snaps = build_series(rows, params)
+        if not snaps:
+            out['error'] = '个股七态回放无有效结果'
+            return out
+        snap = snaps[-1]
+        out.update({
+            'state': str(snap.state), 'state_date': str(snap.date),
+            'direction': str(snap.direction), 'phase': str(snap.phase),
+            'adx': _num(snap.adx), 'adx_dir': str(snap.adx_dir),
+            'di_diff': _num(snap.di_diff),
+            'allow_buy': bool(snap.allow_buy), 'allow_add': bool(snap.allow_add),
+            'force_clear': bool(snap.force_clear), 'basis': str(snap.basis),
+        })
+        # ④ 数据充分性（与买入闸门同口径）：不充分 ⇒ 卖出方向不触发清仓
+        missing: List[str] = []
+        if snap.adx is None:
+            missing.append('ADX')
+        if not snap.di_ok:
+            missing.append('DI')
+        if snap.close is None:
+            missing.append('收盘价')
+        if snap.high20 is None or snap.low20 is None or snap.ma20 is None:
+            missing.append(f'有效收盘不足{need_bars}根')
+        if missing:
+            out['force_clear'] = False
+            out['error'] = f'个股七态数据不足/缺失（{"、".join(missing)}）'
+        return out
+    except Exception as e:
+        logger.warning(f'[StockAdxFilter] {stock_code} 个股七态判定异常({e}) ⇒ 不触发清仓',
+                       exc_info=True)
+        out['error'] = f'个股七态判定异常（{e}）'
+        out['force_clear'] = False
+        return out
+
+
 def adx_entry_gate(df: pd.DataFrame, stock_code: str = '',
                    config: Optional[Dict] = None,
                    exclude_last: bool = True,

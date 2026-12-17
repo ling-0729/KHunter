@@ -4443,8 +4443,63 @@ class BacktestEngine:
                         f"  {stock_code} {stock_name} - 【七态·强制清仓】"
                         f"信号日大盘七态={_fc_state} ⇒ T 日开盘清仓")
             
+            # ★★【2026-12-17 用户要求】**个股七态·强制清仓**（任一明确·空态）
+            #   · 大盘清仓优先：已触发大盘清仓或大盘清仓跌停豁免时不再重复判定；
+            #   · 停牌：上方已提前 continue（保留持仓）；
+            #   · 开盘跌停：豁免卖出、保留持仓（次日状态仍为明确·空时自然重试）；
+            #   · T+1：仅 hold_days>0 可卖；
+            #   · 信号日口径：回测 = 执行日 T 前一根（`backtest_gate_config` 钉死 T-1，
+            #     `signal_date` 传执行日 T ⇒ 库路径取 `date < T`）。
+            _stock_fc_exempt = False
+            if not sell_type and not _fc_exempt and hold_days > 0:
+                try:
+                    from trading.index_adx_filter import (
+                        backtest_gate_config as _bt_cfg_s7)
+                    from trading.stock_adx_filter import (
+                        SELL_TYPE_STOCK_REGIME7_FORCE_CLEAR as _s7_type,
+                        stock_regime7_state as _stock_s7)
+                    _s7 = _stock_s7(
+                        stock_code,
+                        signal_date=current_date.strftime('%Y-%m-%d'),
+                        config=_bt_cfg_s7(config),
+                        include_signal_day=False)
+                    if _s7.get('error'):
+                        logger.debug(f'  {stock_code} 个股七态判定不可用'
+                                     f'（{_s7["error"]}）⇒ 不触发个股清仓')
+                    elif _s7.get('force_clear'):
+                        _s7_state = str(_s7.get('state') or '')
+                        _s7_open = self._get_stock_price(stock_code, current_date, 'open')
+                        _s7_ld = False
+                        if _s7_open is not None and _s7_open > 0 and signal_close:
+                            try:
+                                from trading.buy_filter import is_limit_down
+                                _s7_ld = is_limit_down(_s7_open, signal_close,
+                                                       stock_code, stock_name)
+                            except Exception as _e:
+                                logger.debug(f'  {stock_code} 个股清仓跌停判定异常'
+                                             f'({_e}) ⇒ 按未跌停处理')
+                        if _s7_ld:
+                            _stock_fc_exempt = True
+                            logger.info(
+                                f"  {stock_code} {stock_name} - 【个股七态·强制清仓】当日跌停"
+                                f"（开盘={_s7_open}）⇒ 豁免卖出，保留持仓"
+                                f"（状态仍为{_s7_state}时次日重试 ✓）")
+                        else:
+                            sell_type = _s7_type
+                            _s7_adx = _s7.get('adx')
+                            _s7_adx_txt = ('-' if _s7_adx is None
+                                           else f'{float(_s7_adx):.2f}')
+                            logger.info(
+                                f"  {stock_code} {stock_name} - 【个股七态·强制清仓】"
+                                f"信号日七态={_s7_state} 状态日="
+                                f"{_s7.get('state_date') or '-'} ADX={_s7_adx_txt}"
+                                f" ⇒ T 日开盘清仓")
+                except Exception as _e:
+                    logger.debug(f'  {stock_code} 个股七态清仓判定异常({_e}) ⇒ 不触发')
+            
             # T+1规则：当天买入的股票不能当天卖出
-            if hold_days > 0 and not sell_type and not _fc_exempt:
+            if (hold_days > 0 and not sell_type and not _fc_exempt
+                    and not _stock_fc_exempt):
                 # 1. 先检查止盈止损（优先级最高）
                 #   ★【2026-10-10 修复 ✓】**判据 = `signal_return_rate`（T-1 收盘 ✓）** ✗✓
                 #     —— 绝不能再拿"T 日开盘价"算的 `return_rate` 来判断（那是**前视** ✗✓）；
@@ -4672,7 +4727,7 @@ class BacktestEngine:
                     except Exception as _e:      # ★ 留痕失败 ⇒ 退回原句 ✓（绝不影响判定 ✗）
                         logger.info(f"  {stock_code} {stock_name} - 无卖出信号，继续持有")
                         logger.debug(f'（判据留痕失败 ✓，不影响判定 ✗）: {_e}')
-            elif not _fc_exempt:
+            elif not _fc_exempt and not _stock_fc_exempt:
                 logger.info(f"  {stock_code} {stock_name} - T+1限制，今日不能卖出")
             
             # 执行卖出操作

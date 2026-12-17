@@ -4553,6 +4553,60 @@ class StrategyRunner:
         # 账本无记录时回退 portfolio 字段（本地建仓等场景）
         return position.get('first_buy_date') or position.get('buy_date', '')
 
+    def _force_clear_exempt(self, stock_code: str, stock_name: str,
+                            position: Dict, trade_date: str, state: str,
+                            tag: str = '七态·强制清仓',
+                            df: Optional[pd.DataFrame] = None):
+        """强制清仓单股豁免判定（大盘清仓 / 个股七态清仓共用同一实现，防两处漂移）
+
+        口径：
+          · 停牌（当日无行情）/ 缺现价 / 开盘即跌停 ⇒ 豁免，不出卖出信号，保留持仓；
+            后续交易日若状态仍为任一明确·空态则自然重试；
+          · 返回 `(exempt: bool, current_price: Optional[float])`；
+            `exempt=False` 时 `current_price` 为可用于记账/信号的现价（> 0）。
+        """
+        try:
+            if self._is_stock_suspended(stock_code, trade_date):
+                logger.info(f"【{tag}】{trade_date} {stock_code} {stock_name}: "
+                            f"当日无行情（停牌/退市）⇒ 豁免卖出，保留持仓"
+                            f"（状态仍为{state}时次日重试 ✓）")
+                return True, None
+        except Exception as _e:
+            logger.debug(f'【{tag}】{stock_code} 停牌判定异常({_e})')
+        # 取行情（现价/开盘/前收）与跌停豁免
+        current_price = position.get('current_price')
+        open_price = None
+        prev_close = None
+        try:
+            if df is None:
+                end_date = trade_date
+                start_date = (datetime.datetime.strptime(end_date, '%Y-%m-%d')
+                              - datetime.timedelta(days=60)).strftime('%Y-%m-%d')
+                df = self._get_stock_data_from_db(stock_code, start_date, end_date)
+            if df is not None and not df.empty:
+                current_price = float(df.iloc[0]['close'])
+                open_price = float(df.iloc[0].get('open', current_price))
+                if len(df) > 1:
+                    prev_close = float(df.iloc[1]['close'])
+        except Exception as _e:
+            logger.debug(f'【{tag}】{stock_code} 取价失败({_e})')
+        if current_price is None or float(current_price) <= 0:
+            logger.info(f"【{tag}】{trade_date} {stock_code} {stock_name}: "
+                        f"缺少现价 ⇒ 豁免卖出，保留持仓"
+                        f"（次日若状态仍为{state}重试 ✓）")
+            return True, None
+        try:
+            from trading.buy_filter import is_limit_down
+            _ld = is_limit_down(open_price, prev_close, stock_code, stock_name)
+        except Exception:
+            _ld = False
+        if _ld:
+            logger.info(f"【{tag}】{trade_date} {stock_code} {stock_name}: "
+                        f"开盘跌停（开盘={open_price}）⇒ 豁免卖出，保留持仓"
+                        f"（状态仍为{state}时次日重试 ✓）")
+            return True, None
+        return False, float(current_price)
+
     def _generate_force_clear_sell_signals(self, trade_date: str,
                                            day_decision: Dict) -> List[Dict]:
         """【七态·强制清仓】为全部持仓生成清仓卖出信号（停牌/跌停豁免）
@@ -4576,44 +4630,10 @@ class StrategyRunner:
             if qty <= 0:
                 continue
             stock_name = position.get('stock_name') or stock_code
-            # ① 停牌豁免：当日无行情 ⇒ 无法卖出
-            try:
-                if self._is_stock_suspended(stock_code, trade_date):
-                    logger.info(f"【七态·强制清仓】{trade_date} {stock_code} {stock_name}: "
-                                f"当日无行情（停牌/退市）⇒ 豁免卖出，保留持仓"
-                                f"（状态仍为{state}时次日重试 ✓）")
-                    continue
-            except Exception as _e:
-                logger.debug(f'【七态·强制清仓】{stock_code} 停牌判定异常({_e})')
-            # ② 取行情（现价/开盘/前收）与跌停豁免
-            current_price = position.get('current_price')
-            open_price = None
-            prev_close = None
-            try:
-                end_date = trade_date
-                start_date = (datetime.datetime.strptime(end_date, '%Y-%m-%d')
-                              - datetime.timedelta(days=60)).strftime('%Y-%m-%d')
-                df = self._get_stock_data_from_db(stock_code, start_date, end_date)
-                if df is not None and not df.empty:
-                    current_price = float(df.iloc[0]['close'])
-                    open_price = float(df.iloc[0].get('open', current_price))
-                    if len(df) > 1:
-                        prev_close = float(df.iloc[1]['close'])
-            except Exception as _e:
-                logger.debug(f'【七态·强制清仓】{stock_code} 取价失败({_e})')
-            if current_price is None or float(current_price) <= 0:
-                logger.info(f"【七态·强制清仓】{trade_date} {stock_code} {stock_name}: "
-                            f"缺少现价 ⇒ 豁免卖出，保留持仓（次日若状态仍为{state}重试 ✓）")
-                continue
-            try:
-                from trading.buy_filter import is_limit_down
-                _ld = is_limit_down(open_price, prev_close, stock_code, stock_name)
-            except Exception:
-                _ld = False
-            if _ld:
-                logger.info(f"【七态·强制清仓】{trade_date} {stock_code} {stock_name}: "
-                            f"开盘跌停（开盘={open_price}）⇒ 豁免卖出，保留持仓"
-                            f"（状态仍为{state}时次日重试 ✓）")
+            # 停牌 / 行情与跌停豁免（与个股七态清仓共用 `_force_clear_exempt`）
+            _exempt, current_price = self._force_clear_exempt(
+                stock_code, stock_name, position, trade_date, state)
+            if _exempt:
                 continue
             buy_price = float(position.get('buy_price') or 0)
             profit_rate = ((float(current_price) - buy_price) / buy_price
@@ -4751,6 +4771,76 @@ class StrategyRunner:
                 # 为 PTrade 同步日、或键带后缀导致 merge 查不到，使移动止损区间被截断
                 buy_date = self._resolve_first_buy_date(stock_code, position)
                 profit_rate = (current_price - buy_price) / buy_price
+
+                # ★★【2026-12-17 用户要求】**个股七态·强制清仓**（任一明确·空态）
+                #   · 大盘强制清仓已在上方入口整段提前 return（大盘清仓优先）；
+                #   · 信号日 = T（盘后判定，T+1 成交；与买入闸门同一时点口径）；
+                #   · 停牌/缺现价/开盘跌停 ⇒ 豁免（与大盘清仓共用
+                #     `_force_clear_exempt`）：当日不出该股任何卖出信号，次日状态
+                #     仍为明确·空时自然重试；
+                #   · 数据缺失/异常 ⇒ 不触发（保守不砍仓）。
+                try:
+                    from trading.stock_adx_filter import (
+                        SELL_TYPE_STOCK_REGIME7_FORCE_CLEAR as _s7_type,
+                        stock_regime7_state as _stock_s7)
+                    try:
+                        _s7_cfg = self._inject_live_signal_day(
+                            self._load_engine_config() or {})
+                    except Exception:
+                        _s7_cfg = getattr(self, 'config', None) or {}
+                    _s7 = _stock_s7(stock_code, signal_date=trade_date,
+                                    config=_s7_cfg, include_signal_day=True)
+                    if _s7.get('error'):
+                        logger.debug(f'【个股七态】{trade_date} {stock_code} '
+                                     f'判定不可用（{_s7["error"]}）⇒ 不触发个股清仓')
+                    elif _s7.get('force_clear'):
+                        _s7_state = str(_s7.get('state') or '')
+                        _s7_name = position.get('stock_name') or stock_code
+                        _s7_exempt, _s7_price = self._force_clear_exempt(
+                            stock_code, _s7_name, position, trade_date, _s7_state,
+                            tag='个股七态·强制清仓', df=df)
+                        if _s7_exempt:
+                            continue
+                        _s7_buy = float(position.get('buy_price') or 0)
+                        _s7_pr = ((_s7_price - _s7_buy) / _s7_buy
+                                  if _s7_buy > 0 else 0.0)
+                        position['current_price'] = _s7_price
+                        position['profit_rate'] = _s7_pr
+                        _s7_adx = _s7.get('adx')
+                        _s7_adx_txt = ('-' if _s7_adx is None
+                                       else f'{float(_s7_adx):.2f}')
+                        _s7_reason = (f"个股七态={_s7_state}（状态日="
+                                      f"{_s7.get('state_date') or '-'}，"
+                                      f"ADX={_s7_adx_txt}）⇒ 强制清仓"
+                                      f"（停牌/跌停豁免 ✓）")
+                        logger.info(
+                            f"【卖出信号】{trade_date} {stock_code} {_s7_name} | "
+                            f"持仓: {position['quantity']}股 | 现价: ¥{_s7_price:.2f} | "
+                            f"收益率: {_s7_pr * 100:.2f}% | "
+                            f"信号类型: {_s7_type} | 原因: {_s7_reason}")
+                        sell_signals.append({
+                            'id': f"sell_{stock_code}_{trade_date}",
+                            'date': trade_date,
+                            'stock_code': stock_code,
+                            'stock_name': _s7_name,
+                            'signal_type': 'sell',
+                            'sell_type': _s7_type,
+                            'quantity': position['quantity'],
+                            'price': _s7_price,
+                            'amount': _s7_price * position['quantity'],
+                            'profit_rate': _s7_pr,
+                            'reason': _s7_reason,
+                            'strategy_name': position.get('strategy_name', 'N/A'),
+                            'timing_strategy': self.timing_strategy_name,
+                            'executed': False,
+                            'executed_date': None,
+                        })
+                        stocks_to_remove.append(stock_code)
+                        self._today_sold_stocks.add(stock_code)
+                        continue
+                except Exception as _e:
+                    logger.debug(f'【个股七态】{trade_date} {stock_code} '
+                                 f'判定异常({_e}) ⇒ 不触发个股清仓')
 
                 # 更新持仓的现价（确保前端显示最新价格）
                 position['current_price'] = current_price
