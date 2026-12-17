@@ -17,9 +17,9 @@
 ------------------------------------------------------------------
 | 模式 | 一票否决 | 评分门槛 | 说明 |
 |---|---|---|---|
-| `scored`（默认 ✓） | **算** ✓ | **算** ✓ | 与历史行为一致 ✓ |
+| `scored` | **算** ✓ | **算** ✓ | 与历史行为一致 ✓ |
 | `veto_only` ✓ | **算** ✓ | 不算 ✗ | 去掉评分，**否决仍拦** ✓ |
-| `direct` ✓（2026-09-29 ✓） | **不算** ✗ | 不算 ✗ | ★ **策略选出直接入池** ✓（用户要求 ✓） |
+| `direct` ✓（**默认** ✓） | **不算** ✗ | 不算 ✗ | ★ **策略选出直接入池** ✓（用户要求 ✓） |
 
 ⚠️ `direct` 只在**入池**这一步放行 ✗✓ —— 买入前置过滤 / ADX 闸门 / 仓位上限 / 涨停板等
    **照旧生效** ✓（详见 `POOL_ENTRY_MODE_DIRECT` 注释 ✓）。
@@ -46,6 +46,9 @@ DEFAULT_AUTO_ADD_HOLDINGS = True
 POOL_ENTRY_MODE_SCORED = 'scored'
 #: **去除评分** ✗✓：**只排除一票否决** ✓，**不看 `score`** ✗（用户 2026-09-26 提出 ✓）
 POOL_ENTRY_MODE_VETO_ONLY = 'veto_only'
+#: ★【2026-12-16 用户要求 ✓】**默认入池模式 = 直接入池**：未显式配置时，
+#:   策略选出的股票直接入池（不评分、不判一票否决）✓；仍可显式写 scored / veto_only 覆盖。
+DEFAULT_POOL_ENTRY_MODE = 'direct'
 #: ★★【2026-09-29 用户要求 ✓】**直通入池**：**既不看评分 ✗、也不看一票否决** ✗✓ ★★
 #:   用户原话 ✓："现在买入条件比较严格，建议去除股票评分（**包括一票否决**）环节，
 #:   策略选出的股票**直接入池** ✓。通过参数控制 ✓"
@@ -59,7 +62,7 @@ POOL_ENTRY_MODE_DIRECT = 'direct'
 #: 别名 ✓（大小写/写法不敏感 ✓）
 POOL_ENTRY_MODE_ALIASES = {
     'scored': POOL_ENTRY_MODE_SCORED, 'standard': POOL_ENTRY_MODE_SCORED,
-    'score': POOL_ENTRY_MODE_SCORED, 'default': POOL_ENTRY_MODE_SCORED,
+    'score': POOL_ENTRY_MODE_SCORED, 'default': DEFAULT_POOL_ENTRY_MODE,
     'veto_only': POOL_ENTRY_MODE_VETO_ONLY, 'veto': POOL_ENTRY_MODE_VETO_ONLY,
     'no_score': POOL_ENTRY_MODE_VETO_ONLY, 'noscore': POOL_ENTRY_MODE_VETO_ONLY,
     'off': POOL_ENTRY_MODE_VETO_ONLY, '去除评分': POOL_ENTRY_MODE_VETO_ONLY,
@@ -74,7 +77,7 @@ POOL_ENTRY_MODE_ALIASES = {
 
 def resolve_pool_entry_mode(config: Dict = None,
                             engine_config: Dict = None) -> str:
-    """解析**入池模式** ✓（默认 `scored` ✗ ⇒ **与现状完全一致** ✓，不改变历史结果 ✓）
+    """解析**入池模式** ✓（★ 默认 `direct`：策略选出直接入池 ✓；可显式写 `scored`/`veto_only` 覆盖）
 
     优先级 ✓：
       1. `config['pool_entry_mode']` ✓
@@ -114,9 +117,9 @@ def resolve_pool_entry_mode(config: Dict = None,
         mode = POOL_ENTRY_MODE_ALIASES.get(str(raw).strip().lower())
         if mode:
             return mode
-        logger.warning(f'未知入池模式 {raw!r} ⇒ 回落 `{POOL_ENTRY_MODE_SCORED}` ✓'
+        logger.warning(f'未知入池模式 {raw!r} ⇒ 回落 `{DEFAULT_POOL_ENTRY_MODE}` ✓'
                        f'（已知：scored / veto_only / direct ✓）')
-        return POOL_ENTRY_MODE_SCORED
+        return DEFAULT_POOL_ENTRY_MODE
 
     # 兜底推导 ✓：阈值为 None/0 ⇒ 等同于"去评分" ✓
     #   ⚠️ 顺序 ✗✓：显式 `score_threshold<=0` **优先于** `backtest_mode` 预设 ✓
@@ -150,7 +153,7 @@ def resolve_pool_entry_mode(config: Dict = None,
     from utils.backtest_mode import MODE_ADX, resolve_mode
     if resolve_mode(cfg, ec) == MODE_ADX:
         return POOL_ENTRY_MODE_VETO_ONLY
-    return POOL_ENTRY_MODE_SCORED
+    return DEFAULT_POOL_ENTRY_MODE
 
 
 # ==================== 股票池「移除原因」归类（飞书简报 + 本地日报共用） ====================
@@ -266,7 +269,7 @@ def filter_candidates(scored_stocks: List[Dict], score_threshold: float = 60,
     Returns:
         list: 入池候选（保持原顺序 ✓）
     """
-    _raw = str(mode).strip().lower() if mode else POOL_ENTRY_MODE_SCORED
+    _raw = str(mode).strip().lower() if mode else DEFAULT_POOL_ENTRY_MODE
     # ⚠️ 归一别名 ✓（2026-09-29 ✓）：调用方可能直接传 `直通` / `无否决` ✓ ⇒ 别让它们**静默变 scored** ✗✓
     _mode = POOL_ENTRY_MODE_ALIASES.get(_raw, _raw)
     _veto_only = (_mode == POOL_ENTRY_MODE_VETO_ONLY)

@@ -1071,6 +1071,45 @@ class StrategyRunner:
             logger.debug(f'注入"实盘信号日当天"口径失败（保持前一根 ✓）：{_e}')
         return dict(cfg or {})
 
+    def _build_daily_regime7_decision(self, trade_date: str, config: Dict = None):
+        """★★【2026-12-16 七态 MVP4】**实盘日级七态决策**（每日只判一次，卖出/买入共用）
+
+        口径（设计说明书 §4.7 / §6.3）：
+          · 信号日 = T（盘后判定）⇒ 实盘时点注入 `index_cap_use_signal_day=True`
+            （尊重 yaml 显式值，走唯一助手 `_inject_live_signal_day` ✓）；
+          · `position_cap / allow_buy / allow_add / force_clear` 当日固定，
+            后续买入循环直接消费，不再逐票调用 `index_position_cap_gate`；
+          · 仓位比例分母沿用 PTrade 权威总资产口径（`_current_position_ratio_for_cap` ✓）。
+
+        Returns:
+            (day_decision 或 None, 实盘用引擎配置 cfg)
+        """
+        cfg = self._inject_live_signal_day(self._load_engine_config() or {})
+        try:
+            from trading.index_adx_filter import (
+                format_daily_decision_result, regime7_daily_decision)
+            # 口径自证：实盘 = 信号日当天收盘；成交 = T+1 即时价（信号价仅作参考价 ✓）
+            try:
+                from trading.index_adx_filter import (
+                    resolve_cap_use_signal_day as _rsd)
+                logger.info(
+                    "【实盘·仓位上限口径】大盘档位 = **信号日当天收盘**"
+                    f"{'（✓ 本次口径）' if _rsd(cfg) else '✗ 已关（取前一根 ✓）'}"
+                    "｜实盘：T 日出信号 → **T+1 即时价成交**（信号价仅作参考价 ✓）；"
+                    "回测：信号日 T−1 → T 日开盘成交 ✓ —— **两边同一条** ✓"
+                    "；yaml `index_cap_use_signal_day: false` ⇒ 取前一根 ✓")
+            except Exception:
+                pass
+            # ★【2026-12-16 用户要求 ✓】**市场环境（七态）判定信息每日必打**：
+            #   总开关关闭时也照常展示七态/仓位上限（仅闸门不生效 ✓）。
+            ratio = self._current_position_ratio_for_cap()
+            day = regime7_daily_decision(trade_date, ratio, cfg)
+            logger.info(format_daily_decision_result(trade_date, day))
+            return day, cfg
+        except Exception as e:
+            logger.warning(f'【七态·日级决策】判定失败({e}) ⇒ 当日按不启用处理（不阻断 ✓）')
+            return None, cfg
+
     def _select_and_score_stocks(self, strategy_name: str, current_date: str, score_threshold: int = 60) -> List[Dict]:
         """执行选股、评分、筛选，得到候选股票池
         
@@ -1754,7 +1793,7 @@ class StrategyRunner:
             #     反复警告的"不登记就传不到实盘"是同一类断点 ✓）；
             #   `initial_capital` 同理（实盘多处读它算资金 ✓）。
             for _k in ('initial_capital', 'trailing_drawdown_pct', 'trailing_mode',
-                       'trailing_adx_k_wide', 'trailing_adx_wide_hold_bull'):
+                       'trailing_adx_k_wide'):
                 if backtest_config.get(_k) is not None:
                     default_config[_k] = backtest_config[_k]
             logger.info(f"从回测配置获取止盈止损: take_profit={backtest_config.get('take_profit', 15)}%, stop_loss={backtest_config.get('stop_loss', -5)}%")
@@ -1819,13 +1858,11 @@ class StrategyRunner:
         #     ⇒ 实盘**永远按 `fixed` 跑** ✗✓（最难发现的一类"以为改了其实没改"✗）；
         #   · 默认值 ✓ 与 `trading/trailing_stop.py` 的 `DEFAULT_*` **逐字一致** ✓
         #     （`fixed` / **1.5** / **True** ✓ ⇒ 不写 yaml 也是同一口径 ✓）。
-        #   · ★【2026-10-12 ✓】**保持端方向口径** ✓：`trailing_adx_wide_hold_bull`
-        #     （`true` = `dir=上升` ∨ 多头 ✓；`false` = 只认上升 ✓）；
-        #     ⚠️ 旧的 `trailing_adx_wide_exit_adx`（缓冲带下沿 20 ✓）**已整体删除** ✗
-        #     （用户："**不需要 adx<20 的缓冲**…" ✓ ⇒ 保持门槛 = 进入阈值 `index_cap_high_adx` ✓）。
+        #   · ★【2026-12-16 ✓】**放宽档判据与大盘七态结合**：当日七态=
+        #     「明确·多·趋势加强」⇒ 放宽档 ×`trailing_adx_k_wide` ✓
+        #     （旧 `trailing_adx_wide_hold_bull` / `trailing_adx_wide_exit_adx` 已删）。
         'trailing_mode': 'fixed',
         'trailing_adx_k_wide': 1.5,
-        'trailing_adx_wide_hold_bull': True,
         'support_level_method': 'ma20',
         'timing_strategy': 'support',
         'temp_limit_mode': 'both'
@@ -4516,12 +4553,113 @@ class StrategyRunner:
         # 账本无记录时回退 portfolio 字段（本地建仓等场景）
         return position.get('first_buy_date') or position.get('buy_date', '')
 
-    def _execute_sell_operations(self, trade_date: str, config: Dict = None) -> List[Dict]:
+    def _generate_force_clear_sell_signals(self, trade_date: str,
+                                           day_decision: Dict) -> List[Dict]:
+        """【七态·强制清仓】为全部持仓生成清仓卖出信号（停牌/跌停豁免）
+
+        · 信号：`sell_type='regime7_force_clear'`（与回测同一留痕类型 ✓）；
+        · 豁免：停牌（当日无行情）或开盘即跌停 ⇒ 不生成信号，保留持仓；
+          后续交易日若当日状态仍为任一「明确·空」态则自然再次进入本流程重试；
+        · 清仓当日买入/加仓由日级决策 `allow_add_today=False` / `allow_buy=False` 屏蔽。
+        """
+        signals: List[Dict] = []
+        if not hasattr(self, '_today_sold_stocks'):
+            self._today_sold_stocks = set()
+        state = str(day_decision.get('state') or '明确·空')
+        logger.info(f"【七态·强制清仓】{trade_date} 当日七态={state} ⇒ "
+                    f"对全部持仓生成清仓卖出信号（停牌/跌停豁免 ✓）")
+        for stock_code, position in (self.portfolio or {}).items():
+            try:
+                qty = int(position.get('quantity', 0) or 0)
+            except (TypeError, ValueError):
+                qty = 0
+            if qty <= 0:
+                continue
+            stock_name = position.get('stock_name') or stock_code
+            # ① 停牌豁免：当日无行情 ⇒ 无法卖出
+            try:
+                if self._is_stock_suspended(stock_code, trade_date):
+                    logger.info(f"【七态·强制清仓】{trade_date} {stock_code} {stock_name}: "
+                                f"当日无行情（停牌/退市）⇒ 豁免卖出，保留持仓"
+                                f"（状态仍为{state}时次日重试 ✓）")
+                    continue
+            except Exception as _e:
+                logger.debug(f'【七态·强制清仓】{stock_code} 停牌判定异常({_e})')
+            # ② 取行情（现价/开盘/前收）与跌停豁免
+            current_price = position.get('current_price')
+            open_price = None
+            prev_close = None
+            try:
+                end_date = trade_date
+                start_date = (datetime.datetime.strptime(end_date, '%Y-%m-%d')
+                              - datetime.timedelta(days=60)).strftime('%Y-%m-%d')
+                df = self._get_stock_data_from_db(stock_code, start_date, end_date)
+                if df is not None and not df.empty:
+                    current_price = float(df.iloc[0]['close'])
+                    open_price = float(df.iloc[0].get('open', current_price))
+                    if len(df) > 1:
+                        prev_close = float(df.iloc[1]['close'])
+            except Exception as _e:
+                logger.debug(f'【七态·强制清仓】{stock_code} 取价失败({_e})')
+            if current_price is None or float(current_price) <= 0:
+                logger.info(f"【七态·强制清仓】{trade_date} {stock_code} {stock_name}: "
+                            f"缺少现价 ⇒ 豁免卖出，保留持仓（次日若状态仍为{state}重试 ✓）")
+                continue
+            try:
+                from trading.buy_filter import is_limit_down
+                _ld = is_limit_down(open_price, prev_close, stock_code, stock_name)
+            except Exception:
+                _ld = False
+            if _ld:
+                logger.info(f"【七态·强制清仓】{trade_date} {stock_code} {stock_name}: "
+                            f"开盘跌停（开盘={open_price}）⇒ 豁免卖出，保留持仓"
+                            f"（状态仍为{state}时次日重试 ✓）")
+                continue
+            buy_price = float(position.get('buy_price') or 0)
+            profit_rate = ((float(current_price) - buy_price) / buy_price
+                           if buy_price > 0 else 0.0)
+            position['current_price'] = float(current_price)
+            position['profit_rate'] = profit_rate
+            logger.info(f"【卖出信号】{trade_date} {stock_code} {stock_name} | "
+                        f"持仓: {qty}股 | 现价: ¥{float(current_price):.2f} | "
+                        f"收益率: {profit_rate * 100:.2f}% | 信号类型: regime7_force_clear | "
+                        f"原因: 七态={state} ⇒ 强制清仓（T 日盘后信号，T+1 成交 ✓）")
+            signals.append({
+                'id': f"sell_{stock_code}_{trade_date}",
+                'date': trade_date,
+                'stock_code': stock_code,
+                'stock_name': stock_name,
+                'signal_type': 'sell',
+                'sell_type': 'regime7_force_clear',
+                'quantity': qty,
+                'price': float(current_price),
+                'amount': float(current_price) * qty,
+                'profit_rate': profit_rate,
+                'reason': f"七态={state} ⇒ 强制清仓（停牌/跌停豁免 ✓）",
+                'strategy_name': position.get('strategy_name', 'N/A'),
+                'timing_strategy': self.timing_strategy_name,
+                'executed': False,
+                'executed_date': None,
+            })
+            self._today_sold_stocks.add(stock_code)
+        try:
+            self._save_portfolio(self.portfolio,
+                                 str(self.running_dir / f"portfolio_{trade_date}.json"))
+        except Exception as e:
+            logger.debug(f'【七态·强制清仓】保存持仓失败(不阻断 ✓): {e}')
+        logger.info(f"【卖出汇总】{trade_date} 七态强制清仓（{state}），"
+                    f"生成 {len(signals)} 个卖出信号")
+        return signals
+
+    def _execute_sell_operations(self, trade_date: str, config: Dict = None,
+                                 day_decision: Dict = None) -> List[Dict]:
         """执行卖出操作
         
         Args:
             trade_date: 交易日期
             config: 运行时配置参数（从回测配置获取的止盈止损参数）
+            day_decision: 当日七态决策（`regime7_daily_decision` 结果）；
+                `force_clear=True` ⇒ 全部持仓生成强制清仓信号（停牌/跌停豁免）
             
         Returns:
             卖出信号列表
@@ -4531,6 +4669,16 @@ class StrategyRunner:
         # 记录当日卖出的股票（用于限制当天卖出的股票不买入，且卖出后不算加仓）
         if not hasattr(self, '_today_sold_stocks'):
             self._today_sold_stocks = set()
+
+        # ★★【2026-12-16 七态 MVP4】**强制清仓**（★2026-12-17：任一明确·空态）优先于一切卖出规则
+        #   · 清仓当日不出任何买入/加仓信号（由 `allow_add_today=False` 保证 ✓）；
+        #   · 停牌/跌停豁免：仅当后续交易日状态仍为该态时重试（每日以当日状态直接决定 ✓）。
+        try:
+            if (day_decision and day_decision.get('enabled', True)
+                    and day_decision.get('force_clear')):
+                return self._generate_force_clear_sell_signals(trade_date, day_decision)
+        except Exception as e:
+            logger.warning(f'【七态·强制清仓】信号生成异常({e}) ⇒ 回退既有卖出规则')
         
         try:
             # 从运行时配置获取止盈止损参数（与回测引擎保持一致）
@@ -5065,13 +5213,19 @@ class StrategyRunner:
             logger.info(_line)
         return _ranked
 
-    def _execute_buy_operations(self, trade_date: str, initial_cash: float, check_capital: bool = False) -> List[Dict]:
+    def _execute_buy_operations(self, trade_date: str, initial_cash: float,
+                                check_capital: bool = False,
+                                day_decision: Dict = None,
+                                adx_cfg: Dict = None) -> List[Dict]:
         """执行买入操作
         
         Args:
             trade_date: 交易日期
             initial_cash: 初始资金
             check_capital: 是否检查资金限制，默认False（T日生成信号时不限制）
+            day_decision: 当日七态决策（`regime7_daily_decision` 结果，每日只判一次）；
+                未传入时本函数内按 `trade_date` 判定一次
+            adx_cfg: 实盘口径引擎配置（已注入信号日当天时点）；未传时自动构建
             
         Returns:
             买入信号列表
@@ -5101,13 +5255,64 @@ class StrategyRunner:
                 logger.info(f"【买入检查】{trade_date} T+1日执行模式 | 可用资金: ¥{current_cash:.2f} | "
                            f"持仓: {len(self.portfolio)} | 候选股票: {len(self.buy_candidate_pool)}")
             
+            # ★★【2026-12-16 七态 MVP4】当日七态决策（每日只判一次；缺省则此处判定一次）
+            if day_decision is None:
+                day_decision, _fallback_cfg = self._build_daily_regime7_decision(trade_date)
+                if adx_cfg is None:
+                    adx_cfg = _fallback_cfg
+            if adx_cfg is None:
+                adx_cfg = self._inject_live_signal_day(self._load_engine_config() or {})
+            if (day_decision and day_decision.get('enabled', True)
+                    and day_decision.get('force_clear')):
+                logger.info(f"【买入检查】{trade_date} 七态="
+                            f"{day_decision.get('state')} ⇒ 强制清仓当日禁止买入/加仓，"
+                            f"不出任何买入信号 ✓")
+                return buy_signals
+
+            # ★★【2026-12-17 用户要求 ✓】仓位上限 0 / 持仓达到或超过上限
+            #   ⇒ 买入仅处理加仓：循环前一次性过滤出持仓候选（非持仓候选不进入循环，
+            #   不再调择时策略）；强制清仓已在入口提前 return（此处兜底 skip_all）；
+            #   口径唯一来源 `trading.index_adx_filter.zero_cap_buy_mode`。
+            _buy_iter = self.buy_candidate_pool
+            try:
+                from trading.index_adx_filter import (
+                    split_add_only_candidates as _split_add_only,
+                    zero_cap_buy_mode as _zero_cap_mode)
+                _buy_mode = _zero_cap_mode(
+                    day_decision, self._current_position_ratio_for_cap())
+                if _buy_mode['mode'] == 'skip_all':
+                    logger.info(
+                        f"【买入检查】{trade_date} 七态="
+                        f"{(day_decision or {}).get('state')} ⇒ 强制清仓日，"
+                        f"买入阶段整体跳过（含加仓），不出任何买入信号 ✓")
+                    return buy_signals
+                if _buy_mode['mode'] == 'add_only':
+                    _hold_codes = set((self.portfolio or {}).keys())
+                    _split = _split_add_only(self.buy_candidate_pool, _hold_codes)
+                    _buy_iter = _split['add']
+                    if _buy_mode['why'] == 'zero_cap':
+                        _why_txt = (f"当日仓位上限=0%（七态="
+                                    f"{(day_decision or {}).get('state')}）")
+                    else:
+                        _why_txt = (f"当前持仓={(_buy_mode['ratio'] or 0.0):.2%} ≥ "
+                                    f"当日上限={(_buy_mode['cap'] or 0.0):.0%}"
+                                    f"（七态={(day_decision or {}).get('state')}）")
+                    logger.info(
+                        f"【买入模式】{trade_date} {_why_txt} ⇒ 仅处理加仓："
+                        f"候选 {len(self.buy_candidate_pool)} 只，"
+                        f"持仓/加仓 {len(_buy_iter)} 只，"
+                        f"跳过非持仓 {len(_split['skip'])} 只（不逐票处理）")
+            except Exception as _buy_mode_err:
+                logger.debug(f'【买入模式】判定异常，按原逻辑处理: {_buy_mode_err}')
+                _buy_iter = self.buy_candidate_pool
+
             # ★★【2026-10-08 用户需求 ✓】遍历顺序 = **池顺序** ✓
             #   ⚠️ 此处**不得**再排一次 ✗✓（`reverse` 档会**翻两次** ⇒ 白排 ✗✗）；
             #     池已由 `run_strategies_batch` 在**买入之前**调
             #     `_reorder_pool_for_buy(...)` **就地排好** ✓（唯一入口 ✓，见该函数 ✓）。
             #   ★ "在处理买入和加仓之前排序" ✓ 的落点因此是**上游那一次** ✓ —— 且它
             #     同时保证了 `_save_pool_to_file(...)` 落盘的是**排序后的池** ✓✓。
-            for candidate in self.buy_candidate_pool:
+            for candidate in _buy_iter:
                 
                 # 适配新的股票池结构
                 stock_info = candidate.get('stock', candidate)
@@ -5199,90 +5404,34 @@ class StrategyRunner:
                     #            （规则1/3/4 **不过滤** ✗）
                     #   开关 ✓：`enable_stock_adx_filter`（**默认关** ✗）+ `enable_add_open_rise_check`（默认开 ✓）
                     #   ⚠️ 与回测两处（`backtest_engine` / `regime_backtest_engine` ✓）**口径一致** ✓
-                    _adx_cfg = self._load_engine_config()
-                    # ★★★★【2026-10-07 用户口径 ✓】**实盘用「信号日当天收盘」判大盘档位** ✗→✓ ★★★★
-                    #   用户原话 ✓①："实盘模式下，应该根据**当日收盘的 adx** 判定仓位，
-                    #     **现在是 t-1 的**" ✓
-                    #   用户原话 ✓②（时序定稿 ✓）："**T 日出信号，T+1 实盘时按即时价格成交**，
-                    #     **和回测一致**，信号的价格只是**参考价**" ✓
-                    #   ⇒ 两边**本质同一条** ✗✓（都是"**信号日当天收盘**"✓）：
-                    #     · **回测**：信号日 = T−1 ✓（内部取"严格早于执行日"✓），成交 = T 日开盘 ✓；
-                    #     · **实盘**：信号日 = T ✓，成交 = **T+1 即时价** ✓（信号价仅参考 ✓）。
-                    #   ⚠️ **只注入实盘这一处** ✗✓：普通回测 / 自适应回测**不注入** ✓
-                    #     ⇒ 它们**逐字不变** ✓（零回归 ✓，且**不会前视** ✗✓）。
-                    #   ⚠️ 且**尊重 yaml 显式值** ✗✓：若 yaml（**顶层**或 `backtest:` **节** ✓）
-                    #     已写 `index_cap_use_signal_day` ⇒ **以它为准** ✓（`is_explicit` 判 ✓，
-                    #     绝不硬覆盖 ✗）⇒ 想 A/B 回"前一根" ⇒ yaml 写 `false` ✓（免重启 ✓）。
-                    try:
-                        from trading.index_adx_filter import (
-                            DEFAULT_CAP_USE_SIGNAL_DAY as _CAP_TODAY)
-                        from utils.backtest_mode import is_explicit as _is_explicit
-                        if not _is_explicit('index_cap_use_signal_day', None, _adx_cfg):
-                            _adx_cfg = {**_adx_cfg,
-                                        'index_cap_use_signal_day': _CAP_TODAY}
-                    except Exception as _e:      # ⚠️ 注入失败 ⇒ 保持 T-1 ✓（绝不因此阻断 ✓）
-                        logger.debug(f'注入"实盘 T 日口径"失败（保持 T-1 ✓）：{_e}')
-                    # ---------- ★【2026-09-28 用户口径 ✓】**开新仓只由「当日仓位上限」总控** ----------
-                    #   原「大盘 ADX 硬闸门」**已整体删除** ✗（用户："这个规则取消，
-                    #     **由仓位上限总控**" ✓）；与回测**同一实现** ✓（`index_adx_filter` ✓）：
-                    #     大盘 `ADX>25` **连续 ≥2 天**（门槛日须抬升 ✓；之后只 `>25 ∧ 方向` ✓）
-                    #       ∧ ★**方向 = `dir上升` 或 `多头`（`+DI>−DI`）** ⇒ 100% ✓
-                    #       （REQ-2026-011 ✓；`index_cap_high_allow_bull=false` ⇒ 只认 `dir上升` ✓）；
-                    #       `ADX<18 ∧ dir上升` ⇒ 50% ✓；
-                    #     **其他 ⇒ 0% ⇒ 不允许开仓** ✓；**持仓 ≥ 上限 ⇒ 停开新仓** ✓
-                    #   ★【2026-10-08 用户要求 ✓】规则1 追加「连续 ≥2 天」✓（可配
-                    #     `index_cap_high_min_days` ✓）
-                    #   ★★【2026-10-13 用户要求 ✓】规则2 **也**追加同一门槛 ✗→✓
-                    #     （`index_cap_low_min_days` ✓，默认 2 ✓）
-                    #     ———— 上面原句"**只有规则1** 有此要求"**已作废** ✗✓
-                    if timing_result.trade_type != 'add':
-                        # ★【2026-09-28 用户口径 ✓】**当日仓位上限** ✓（**仅约束开新仓** ✗加仓）
-                        #   ⚠️ **加仓不检查** ✗（`trade_type != 'add'` ✓ = 首仓 ✓，用户明确 ✓）
-                        #   ⚠️ 比例口径 ✓ 走**既有** `_calculate_current_position_ratio()` ✓
-                        #     （与实盘"连续温度风控"**同一口径** ✓；分母为 PTrade 权威总资产 ✓）
-                        from trading.index_adx_filter import (
-                            format_index_position_cap_result as _fmt_cap,
-                            index_position_cap_gate as _cap_gate_fn,
-                            is_index_position_cap_enabled as _cap_on)
-                        if _cap_on(_adx_cfg):
-                            # ★★【2026-10-07 修复 ✓】**改用"上限专用"口径** ✗→✓ ★★
-                            #   缘由 ✗✓：原先直接调 `_calculate_current_position_ratio()` ✓，
-                            #     而它在**拿不到 PTrade 权威总资产**时返回 **0.0（空仓）** ✗
-                            #     ⇒ 逐票闸门看到"空仓"⇒ **反而放行开新仓** ✗✓；
-                            #     而**回测**同场景返回 **1.0（满仓 ✓）** ⇒ 只**拦买** ✓
-                            #     ⇒ 两边**方向相反** ✗（回测/实盘口径分裂 = 本项目大忌 ✓）。
-                            #   ⚠️ 只改**上限这条路** ✗✓ —— "连续温度风控"仍用它原来的
-                            #     `_calculate_current_position_ratio()` ✓（不静默改别的行为 ✗；
-                            #     那一处的"失败⇒放松"✗ 另行记录 ✓，需要时单独决定 ✓）。
-                            _cur_ratio = self._current_position_ratio_for_cap()
-                            # ★【2026-10-07 ✓】口径**自证** ✓（日志能直接看出用的是 T 还是 T-1 ✓）
-                            try:
-                                from trading.index_adx_filter import (
-                                    resolve_cap_use_signal_day as _rsd)
-                                logger.info(
-                                    "【实盘·仓位上限口径】大盘档位 = **信号日当天收盘**"
-                                    f"{'（✓ 本次口径）' if _rsd(_adx_cfg) else '✗ 已关（取前一根 ✓）'}"
-                                    "｜实盘：T 日出信号 → **T+1 即时价成交**（信号价仅参考 ✓）；"
-                                    "回测：信号日 T−1 → T 日开盘成交 ✓ —— **两边同一条** ✓"
-                                    "；yaml `index_cap_use_signal_day: false` ⇒ 取前一根 ✓")
-                            except Exception:
-                                pass
-                            _capg = _cap_gate_fn(trade_date, _cur_ratio, _adx_cfg,
-                                                 stock_code=stock_code)   # ★ 板块回退 ✓
-                            if not _capg['passed']:
-                                logger.info(f"【买入检查】{trade_date} {stock_code} "
-                                            f"{stock_name} {_fmt_cap(_capg)}")
-                                # ★【2026-10-07 用户口径 ✓】把"**仅出加仓信号**"写进日志 ✓：
-                                #   仓位 ≥ 上限 或 档位 0% ⇒ **本次不开新仓** ✓，
-                                #   但**加仓不受本规则限制** ✓（`trade_type == 'add'` 不走
-                                #   本分支 ✓）⇒ 同一票若出加仓信号**照常执行** ✓。
+                    _adx_cfg = adx_cfg
+                    # ---------- ★【2026-12-16 七态 MVP4】当日日级七态决策（每日已判一次，此处只引用）
+                    #   · 首仓：当日 `allow_buy` ∧ 当前持仓比例 < 当日仓位上限；
+                    #   · 加仓：当日 `allow_add_today`（不受仓位上限控制）；
+                    #   · 强制清仓日：买入入口已整体提前 return（不出任何买入信号）。
+                    from trading.index_adx_filter import (
+                        daily_decision_gate as _day_gate,
+                        format_index_position_cap_result as _fmt_cap,
+                        is_index_position_cap_enabled as _cap_on)
+                    if _cap_on(_adx_cfg) and day_decision is not None:
+                        _cur_ratio = self._current_position_ratio_for_cap()
+                        _is_add_now = (timing_result.trade_type == 'add')
+                        _capg = _day_gate(day_decision, _cur_ratio, is_add=_is_add_now)
+                        if not _capg['passed']:
+                            logger.info(f"【买入检查】{trade_date} {stock_code} "
+                                        f"{stock_name} {_fmt_cap(_capg)}")
+                            if not _is_add_now:
                                 logger.info(
                                     f"【仓位上限·仅加仓】{trade_date} {stock_code} "
-                                    f"{stock_name}：本票**本次不开新仓** ✗（上限已满/档位 0%）"
-                                    f"；**加仓不受本规则限制** ✓ ⇒ 若出加仓信号照常执行 ✓")
-                                continue
-                            logger.info(f"【仓位上限】{trade_date} {stock_code} "
-                                        f"{stock_name}: {_fmt_cap(_capg)}")
+                                    f"{stock_name}：本票**本次不开新仓** ✗（上限已满/当日不允许开新仓）"
+                                    f"；**加仓不受本规则限制** ✓（按当日 allow_add 判定 ✓）")
+                            continue
+                        # ★【2026-12-16 用户要求 ✓】逐票买入仍展示「当前持仓 vs 当日上限」比较
+                        #   （只引用当日已判定的七态上限，不重判状态 ✓）
+                        logger.info(
+                            f"【仓位上限】{trade_date} {stock_code} {stock_name}: "
+                            f"{_fmt_cap(_capg)}"
+                            + ("（加仓：不受仓位上限控制 ✓）" if _is_add_now else ""))
 
                     from trading.stock_adx_filter import (add_entry_gate,
                                                           adx_entry_gate)
@@ -5980,7 +6129,12 @@ class StrategyRunner:
                 self.timing_strategy_name = timing_strategy
                 self.timing_strategy_params = strategy_params
             
-            sell_signals = self._execute_sell_operations(working_date, config)
+            # ★★【2026-12-16 七态 MVP4】每日只判一次当日七态（卖出前定，买卖共用；
+            #   取消买入循环内逐票调用大盘仓位上限闸门）
+            _day_dec, _day_adx_cfg = self._build_daily_regime7_decision(working_date, config)
+
+            sell_signals = self._execute_sell_operations(working_date, config,
+                                                         day_decision=_day_dec)
             logger.info(f"卖出操作完成，生成 {len(sell_signals)} 个卖出信号")
             
             # 初始化计数器（removed_count已在前面计算，这里只初始化added_count）
@@ -6135,7 +6289,9 @@ class StrategyRunner:
                 logger.warning(f"【风控警告】{working_date} {risk_control_result['message']}，但仍生成买入信号供回测参考")
             
             # 始终执行买入操作，生成完整信号
-            buy_signals = self._execute_buy_operations(working_date, initial_capital)
+            buy_signals = self._execute_buy_operations(
+                working_date, initial_capital,
+                day_decision=_day_dec, adx_cfg=_day_adx_cfg)
             
             # 构建当日记录
             from utils.trade_date_utils import count_trading_days_between   # ★ 池内天数=交易日 ✓

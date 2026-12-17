@@ -51,23 +51,13 @@ def check_yaml_snapshot(conn=None) -> Tuple[bool, str]:
                                       'enable_add_open_rise_check')}
     note = (f"模式={eng.get('backtest_mode')} | 生效: "
             + ' '.join(f'{k}={v}' for k, v in vals.items())
-            + f" | 入场={effective('adx_entry_mode', default='range')}"
-              f"{list(effective('adx_entry_range', default=[21, 30]) or [])}"
-              f"（上限仅首仓 ✓）"
+            + ' | 个股ADX=七态（与大盘共用 regime7_*；首仓=允许买状态且排除震荡；'
+              '加仓=仅明确·多三态且排除震荡；任一明确·空态=清仓+禁买+禁加仓）'
             + f" | dir_mode={rt.get('dir_mode') or 'two_day(默认)'}"
               f" 确认={rt.get('confirm_days')}"
               f" auto_warmup={rt.get('auto_warmup')}"
             + f" | 仓位上限={'开' if effective('enable_index_position_cap') else '关'}"
-              f"(ADX>{effective('index_cap_high_adx', default=25):g} "
-              f"连续≥{int(effective('index_cap_high_min_days', default=2) or 2)}天"
-              f"(门槛日须抬升) 且上升⇒"
-              f"{effective('index_cap_high_ratio', default=1.0):.0%} ✓；"
-              f"ADX<{effective('index_cap_low_adx', default=18):g} "
-              f"连续≥{int(effective('index_cap_low_min_days', default=2) or 2)}天"
-              f"(门槛日须抬升) 且上升⇒"
-              f"{effective('index_cap_low_ratio', default=0.5):.0%} ✓；"
-              f"其他⇒{effective('index_cap_other_ratio', default=0.0):.0%}"
-              f" 仅开新仓 ✓ 加仓不受限 ✓)")
+              f"（七态判定；参数见 describe_index_position_cap_params）")
     return True, note
 
 
@@ -208,21 +198,18 @@ def check_wiring(conn=None) -> Tuple[bool, str]:
                                      'backtest_gate_config', '_REGIME_BY_RULE_ID',
                                      'rule_id', 'regime_of_rule_id'],
         'trading/stock_adx_filter.py': ['format_gate_result',
-                                        'dir_mode=_resolve_dir_mode',
-                                        'entry_allowed',
+                                        'resolve_use_signal_day',
+                                        'build_series', 'adx_entry_gate',
+                                        'add_open_rise_gate',
                                         'describe_adx_params'],
         'trading/regime_backtest_engine.py': ['_warmup_router', "'rule_id': d.rule_id",
                                               "'tag': d.tag", '_decide'],
         'trading/strategy_runner.py': ['stock_adx', '【实盘参数】', '【实盘·ADX】'],
         'trading/index_adx_filter.py': ['index_position_cap_gate', 'enable_index_position_cap',
-                                        'index_cap_low_ratio', 'index_cap_other_ratio',
-                                        '不允许开仓', '_state_at', 'index_cap_high_ratio',
+                                        'resolve_regime7_rules', 'regime7_daily_decision',
+                                        'regime7_adx_threshold', 'regime7_cap_bear_strong',
+                                        'allow_buy', 'force_clear', '_pick_regime7_state',
                                         'should_skip_selection_when_blocked',
-                                        # ⚠️【2026-11-29 校正 ✗→✓】**板块回退已整体删除** ✗
-                                        #   （1.8.0：0% 即整体不放行 ✓）⇒ 旧自检还在找
-                                        #   `index_cap_board_fallback` / `board_release_cap` /
-                                        #   `any_board_release` ✗ ⇒ 本项**恒红** ✗✓
-                                        #   （"检查项过期"比"没检查"更糟 ✗ —— 会导致整表被无视 ✗）。
                                         'classify_board'],
         'utils/stock_adx.py': ['def ensure_column', 'def run_selfheal',
                                'def codes_with_missing_between'],

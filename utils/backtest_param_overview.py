@@ -153,6 +153,11 @@ def _rows_switches(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
              _safe(S.is_add_open_rise_enabled, cfg),
              _source('enable_add_open_rise_check', cfg, ec, pres),
              '默认**关** ✗（加仓此前完全不过滤 ⇒ 供 A/B ✓）', FMT_BOOL),
+        _row('enable_trailing_stop', '移动止损总开关',
+             _safe(_mod('backtest_mode').effective, 'enable_trailing_stop',
+                   cfg, ec, True),
+             _source('enable_trailing_stop', cfg, ec, pres),
+             '默认开 ✓；关 ⇒ 停用移动止损（回测/实盘同源）', FMT_BOOL),
         _row('enable_index_position_cap', '大盘仓位上限总开关',
              _safe(I.is_index_position_cap_enabled, cfg),
              _source('enable_index_position_cap', cfg, ec, pres),
@@ -190,154 +195,98 @@ def _rows_switches(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
 
 
 def _rows_stock_adx(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
-    """个股 ADX 闸门（入场口径）✓"""
+    """个股 ADX 闸门（七态判定：与大盘共用 regime7_* 参数与交易权限表）"""
     S = _mod('stock_adx_filter')
     St = _mod('stock_adx_state')
-    raw_rng = _safe(_mod('backtest_mode').effective, 'adx_entry_range', cfg, ec, None)
-    rng = _safe(St.resolve_entry_ranges, raw_rng) or []
-    rng_txt = ' ∪ '.join(f'{a:g} < ADX < {b:g}' for a, b in rng) or '—'
-    raw_bd = _safe(_mod('backtest_mode').effective, 'adx_entry_bands', cfg, ec, None)
-    bd = _safe(St.resolve_entry_bands, raw_bd) or ()
     raw_dm = _safe(_mod('backtest_mode').effective, 'adx_dir_mode', cfg, ec, None)
-    dm = _safe(St.resolve_dir_mode, raw_dm) or '—'
-    em = _safe(_mod('backtest_mode').effective, 'adx_entry_mode', cfg, ec, None)
+    dm = _safe(St.resolve_dir_mode, raw_dm) or 'two_day'
     return [
-        _row('adx_entry_mode', '入场口径', em or 'range',
-             _source('adx_entry_mode', cfg, ec, pres),
-             'range = 按 ADX 区间 ✓；band = 按档位集合 + 高位守门 ✓'),
-        _row('adx_entry_range', '入场 ADX 区间（**只约束首仓** ✓）', rng_txt,
-             _source('adx_entry_range', cfg, ec, pres),
-             '★ **加仓完全不校验 ADX 区间/上界** ✗✓（只看方向 ✓）'),
-        _row('adx_entry_bands', '入场档位集合（band 口径用 ✓）',
-             '、'.join(str(x) for x in bd) or '—',
-             _source('adx_entry_bands', cfg, ec, pres),
-             '默认只放「明确」✓'),
-        _row('adx_dir_mode', '方向口径', dm,
+        _row('enable_stock_adx_filter', '个股 ADX 闸门（七态）',
+             _safe(S.is_adx_filter_enabled, cfg),
+             _source('enable_stock_adx_filter', cfg, ec, pres),
+             '首仓=允许买状态且排除震荡（明确·多·萌芽|趋势加强|趋势减弱）；'
+             '加仓=仅明确·多三态且排除震荡（任一明确·空态禁止；不受仓位上限控制）', FMT_BOOL),
+        _row('adx_dir_mode', '方向口径（兼容保留）', dm,
              _source('adx_dir_mode', cfg, ec, pres),
-             'two_day = 两日同向 ✓（默认 ✓）；epsilon = |Δ|≤ε 保持 ✓'),
-        _row('adx_entry_require_above_ma', '首仓：收盘(T-1) > MA',
-             _safe(S.is_entry_above_ma_required, cfg),
-             _source('adx_entry_require_above_ma', cfg, ec, pres),
-             '默认**开** ✓', FMT_BOOL),
-        _row('adx_add_require_above_ma', '加仓：收盘(T-1) > MA',
-             _safe(S.is_add_above_ma_required, cfg),
-             _source('adx_add_require_above_ma', cfg, ec, pres),
-             '★ **独立开关** ✓（与首仓分开 ✓，可各自 A/B ✓）', FMT_BOOL),
-        _row('adx_entry_ma_period', 'MA 周期', _safe(S.resolve_entry_ma_period, cfg),
-             _source('adx_entry_ma_period', cfg, ec, pres),
-             '非法（<2 / >250）⇒ 回落 20 ✓', FMT_NUM),
-        _row('adx_use_signal_day', '取 ADX/收盘的时点',
+             '七态判定固定复用两日同向口径（two_day）'),
+        _row('adx_use_signal_day', '个股 ADX/收盘取数时点',
              _safe(S.resolve_use_signal_day, cfg),
              _source('adx_use_signal_day', cfg, ec, pres),
-             '关 = 取信号日前一根（**回测**口径 ✓）；实盘未显式时注入开 ✓',
+             '关 = 取信号日前一根（回测口径）；实盘未显式时注入开（信号日当天）',
              FMT_BOOL),
     ]
 
 
 def _rows_index_cap(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
-    """大盘仓位上限（**只剩 v2.2**：r1~r5 每档 + 其他档 + 拥挤度阈值）✓"""
+    """大盘仓位上限（七态判定：判定参数 + 七态仓位上限 + 拥挤度阈值）"""
     I = _mod('index_adx_filter')
-    r = _safe(I.resolve_position_cap_rules, cfg) or {}
-    src = lambda k: _source(k, cfg, ec, pres)     # noqa: E731 —— 组内简写 ✓
-    _v22 = _safe(I.resolve_v22_rules, cfg) or {}
-    return [
+    r = _safe(I.resolve_regime7_rules, cfg) or {}
+    caps = r.get('position_caps') or {}
+
+    def src(k: str) -> str:
+        return _source(k, cfg, ec, pres)
+
+    def _reg(key: str, label: str, value, note: str = '',
+             kind: str = FMT_NUM) -> Dict:
+        return _row(key, label, value, src(key), note, kind)
+
+    rows = [
         _row('index_adx_code', '判定用指数', _safe(I.resolve_index_adx_code, cfg),
-             src('index_adx_code'), '兜底 `000985.CSI` ✓（全A）'),
+             src('index_adx_code'), '兜底 `000985.CSI`（全A）'),
         _row('index_adx_dir_mode', '大盘方向判定',
              {'two_day': '2 日同向', 'epsilon': '单日变化超阈值'}.get(
                  _safe(I.resolve_index_adx_dir_mode, cfg),
                  _safe(I.resolve_index_adx_dir_mode, cfg)),
-             src('index_adx_dir_mode'),
-             '默认 **2 日同向** ?（连续两日同向才改方向 ?）'),
-        _row('index_cap_ma_period', '大盘 MA 周期（v2.2 均线条件用）',
-             r.get('ma_period'), src('index_cap_ma_period'),
-             '非法 ⇒ 回落 20 ✓', FMT_NUM),
-        # ★★【2026-11-12 用户要求 ✓】**v2.2 每档独立配置**（阈值 / 方向 / 均线 / 仓位）★★
-        #   每档 5 行 ✓（`min/max/dir/ma/ratio` ✓）—— 总览必须**逐键可见** ✓
-        #   （否则会被“未覆盖自动补录”当成无名行 ✗）。
-        # ★【2026-11-12 ✓】最终三条规则中的「旧规则1 / 旧规则2」（高优先）
-        _row('index_cap_high_adx', '规则1：ADX 下限（不含）',
-             (_v22.get('legacy') or {}).get('high_adx'), src('index_cap_high_adx'),
-             '', FMT_NUM),
-        _row('index_cap_high_adx_upper', '规则1：ADX 上限（不含，默认 45）',
-             (_v22.get('legacy') or {}).get('high_adx_upper'),
-             src('index_cap_high_adx_upper'), '≥上限 ⇒ 不再按旧规则1 满仓 ✓', FMT_NUM),
-        _row('index_cap_high_min_days', '规则1：连续 ≥N 天',
-             (_v22.get('legacy') or {}).get('high_min_days'),
-             src('index_cap_high_min_days'), '且门槛日须递增 ✓', FMT_NUM),
-        _row('index_cap_high_ratio', '规则1：仓位上限',
-             (_v22.get('legacy') or {}).get('high_ratio'), src('index_cap_high_ratio'),
-             '', FMT_RATIO),
-        _row('index_cap_ret60_floor', '规则1：ret60 阈值',
-             (_v22.get('legacy') or {}).get('ret60_floor'), src('index_cap_ret60_floor'),
-             'ret60 > 本值 或 收上 MA（二者其一）✓', FMT_NUM),
-        _row('index_cap_ret60_ma_period', '规则1：反转通道 MA 周期',
-             (_v22.get('legacy') or {}).get('ret60_ma_period'),
-             src('index_cap_ret60_ma_period'), '', FMT_NUM),
-        _row('index_cap_low_adx', '规则2：ADX 上限（不含）',
-             (_v22.get('legacy') or {}).get('low_adx'), src('index_cap_low_adx'),
-             '', FMT_NUM),
-        _row('index_cap_low_min_days', '规则2：连续 ≥N 天',
-             (_v22.get('legacy') or {}).get('low_min_days'), src('index_cap_low_min_days'),
-             '且门槛日须递增 ✓', FMT_NUM),
-        _row('index_cap_low_ratio', '规则2：仓位上限',
-             (_v22.get('legacy') or {}).get('low_ratio'), src('index_cap_low_ratio'),
-             '', FMT_RATIO),
-        _row('index_cap_low_require_above_ma', '规则2：收盘 > MA',
-             (_v22.get('legacy') or {}).get('low_require_above_ma'),
-             src('index_cap_low_require_above_ma'), 'MA 周期见下方 ✓', FMT_BOOL),
-        *[row for t in (_v22.get('tiers') or []) for row in (
-            _row(f'index_cap_v22_{t["name"]}_min',
-                 f'v22 {t["name"]}：ADX 下限（含）', t['min'],
-                 src(f'index_cap_v22_{t["name"]}_min'),
-                 '空 = −∞ ✓', FMT_NUM),
-            _row(f'index_cap_v22_{t["name"]}_max',
-                 f'v22 {t["name"]}：ADX 上限（不含）', t['max'],
-                 src(f'index_cap_v22_{t["name"]}_max'),
-                 '空 = +∞ ✓（区间 [下限, 上限) ✓）', FMT_NUM),
-            _row(f'index_cap_v22_{t["name"]}_dir',
-                 f'v22 {t["name"]}：方向',
-                 I.V22_DIR_LABEL.get(str(t['dir']), t['dir']),
-                 src(f'index_cap_v22_{t["name"]}_dir'),
-                 'both_up = ADX↑∧指数↑ / adx_down_index_up = ADX↓∧指数↑ / any ✓',
-                 FMT_TEXT),
-            _row(f'index_cap_v22_{t["name"]}_ma',
-                 f'v22 {t["name"]}：均线条件',
-                 ('收盘 > MA' + str(int(_v22.get('ma_period') or 20))) if t['ma'] else '不要求',
-                 src(f'index_cap_v22_{t["name"]}_ma'),
-                 '周期复用 `index_cap_ma_period` ✓', FMT_TEXT),
-            _row(f'index_cap_v22_{t["name"]}_ratio',
-                 f'v22 {t["name"]}：仓位上限', t['ratio'],
-                 src(f'index_cap_v22_{t["name"]}_ratio'),
-                 '★ v22 专用（求值 r1→r5、区间命中即占用 ✓）', FMT_RATIO),
-        )],
-        _row('index_cap_v22_other_ratio', 'v22：其他档仓位（未落入任何一档 / 缺数据）',
-             _v22.get('other_ratio'), src('index_cap_v22_other_ratio'),
-             '默认 **0% = 不允许开仓** ✓', FMT_RATIO),
+             src('index_adx_dir_mode'), '默认 **2 日同向**'),
+        # ★★【2026-12-15 七态】**七态判定参数**（替换旧 v2.2）★★
+        _reg('regime7_adx_threshold', '七态：ADX 阈值（> 趋势加强 / ≤ 萌芽）',
+             r.get('adx_threshold'), '默认 30'),
+        _reg('regime7_di_deadband', '七态：DI 差死区',
+             r.get('di_deadband'), '≥+N 多 / ≤−N 空；默认 3'),
+        _reg('regime7_di_confirm_days', '七态：DI 方向确认天数',
+             r.get('di_confirm_days'), '默认 3 日'),
+        _reg('regime7_state_confirm_days', '七态：状态切换确认天数',
+             r.get('state_confirm_days'), '默认 1 日（满足即切）'),
+        _reg('regime7_price_lookback', '七态：价格确认窗口（日）',
+             r.get('price_lookback'), '含信号日当日；默认 20'),
+        _reg('regime7_price_band', '七态：价格确认幅度',
+             r.get('price_band'), '默认 0.015（±1.5%）'),
+        _reg('regime7_ma_period', '七态：均线周期',
+             r.get('ma_period'), '含信号日当日；默认 20'),
+        # ★★ 七态仓位上限（0~1）★★
+        _reg('regime7_cap_range', '七态上限：震荡',
+             caps.get('震荡'), '默认 0%（前端可设）', FMT_RATIO),
+        _reg('regime7_cap_bull_sprout', '七态上限：明确·多·萌芽',
+             caps.get('明确·多·萌芽'), '默认 50%', FMT_RATIO),
+        _reg('regime7_cap_bull_strong', '七态上限：明确·多·趋势加强',
+             caps.get('明确·多·趋势加强'), '默认 100%', FMT_RATIO),
+        _reg('regime7_cap_bull_weak', '七态上限：明确·多·趋势减弱',
+             caps.get('明确·多·趋势减弱'), '默认 50%', FMT_RATIO),
+        _reg('regime7_cap_bear_sprout', '七态上限：明确·空·萌芽',
+             caps.get('明确·空·萌芽'), '默认 0%', FMT_RATIO),
+        _reg('regime7_cap_bear_strong', '七态上限：明确·空·趋势加强',
+             caps.get('明确·空·趋势加强'), '默认 0%（强制清仓）', FMT_RATIO),
+        _reg('regime7_cap_bear_weak', '七态上限：明确·空·趋势减弱',
+             caps.get('明确·空·趋势减弱'), '默认 0%', FMT_RATIO),
         _row('index_cap_use_signal_day', '档位取「信号日当天」',
              _safe(I.resolve_cap_use_signal_day, cfg),
              src('index_cap_use_signal_day'),
-             '默认关 = 取前一根（回测 ✓）；实盘注入开 ✓', FMT_BOOL),
-        # ★【2026-11-12 用户要求 ✓】**板块回退已整体删除** ✗✓
-        #   ⇒ 「板块回退开关」「板块回退拥挤度上限」「双创指数代码」三组行一并移除 ✓。
+             '默认关 = 取前一根（回测）；实盘注入开', FMT_BOOL),
+        # ★ 拥挤度阈值（仍作用于科创板 / 创业板）★
         _row('board_crowding_stop_buy_pct',
              '拥挤度停买线（%）：> 本值 ⇒ 停止买入该板块标的',
              _safe(_mod('backtest_mode').effective, 'board_crowding_stop_buy_pct',
                    cfg, ec, 96.0),
              src('board_crowding_stop_buy_pct'),
-             '★ 2026-10-10 ✓：科创板/创业板 **拥挤度分位 > 本值** ⇒ **停止买入** ✗'
-             '（**首仓 + 加仓都拦** ✓；**填 0 ⇒ 关闭** ✓；⚠️ **缺数据不触发** ✓；'
-             '★ **已在前端面板可设** ✓）',
-             FMT_NUM),
+             '首仓 + 加仓都拦；填 0 ⇒ 关闭；缺数据不触发', FMT_NUM),
         _row('board_crowding_sell_pct',
              '拥挤度卖出线（%）：> 本值 ⇒ 卖出该板块持仓',
              _safe(_mod('backtest_mode').effective, 'board_crowding_sell_pct',
                    cfg, ec, 99.0),
              src('board_crowding_sell_pct'),
-             '★ 2026-10-10 ✓：科创板/创业板 **拥挤度分位 > 本值** ⇒ **卖出** ✗'
-             '（**填 0 ⇒ 关闭** ✓；⚠️ **缺数据不卖** ✓；'
-             '判定价 = 判档那一根 ✓ **无前视** ✓；★ **已在前端面板可设** ✓）', FMT_NUM),
+             '填 0 ⇒ 关闭；缺数据不卖', FMT_NUM),
     ]
+    return rows
 
 
 def _rows_run(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
@@ -405,17 +354,12 @@ def _rows_add_stop(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
         _row('trailing_mode', '移动止损档位模式', ec.get('trailing_mode'),
              src('trailing_mode'),
              '★ `fixed`（默认 ✓）= **单档**（基础 8% ✓）；`adx_scaled` = **两档**'
-             '（基础 / 放宽 ✓）；⚠️ `fixed` ⇒ 下面两个「↳」键**不生效** ✗✓'),
+             '（基础 / 放宽 ✓）；⚠️ `fixed` ⇒ 下面「↳」键**不生效** ✗✓'),
         _row('trailing_adx_k_wide', '↳ 放宽档倍数（×）', ec.get('trailing_adx_k_wide'),
              src('trailing_adx_k_wide'),
-             '★ 只在 `trailing_mode=adx_scaled` 时生效 ✓（默认 1.5 ⇒ 8% × 1.5 = 12% ✓）',
+             '★ 只在 `trailing_mode=adx_scaled` 且当日大盘七态=「明确·多·趋势加强」时生效 ✓'
+             '（默认 1.5 ⇒ 8% × 1.5 = 12% ✓）',
              FMT_NUM),
-        _row('trailing_adx_wide_hold_bull', '↳ 放宽档「保持」的方向口径',
-             ec.get('trailing_adx_wide_hold_bull'),
-             src('trailing_adx_wide_hold_bull'),
-             '★ `true`（默认 ✓）= `dir=上升` **或** 多头（`+DI > −DI` ✓）；'
-             '`false` = 只认 `dir=上升` ✓（旧行为 ✓，A/B 用 ✓）；'
-             '⚠️ **只作用于"保持"** ✗✓（进入端仍只认 `dir=上升` ✓）', FMT_BOOL),
     ]
 
 

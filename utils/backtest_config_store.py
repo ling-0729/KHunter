@@ -67,22 +67,11 @@ EXTRA_KEYS: Tuple[str, ...] = (
     #   也没有控件 ⇒ 回测/实盘恒取默认 `True`（关不掉移动止损）✗✓。
     #   ⚠️ 只在 yaml 有（DB 无对应列 ✓ ⇒ 不镜像 ✓）。
     'enable_trailing_stop',
-    # ★【2026-09-28 用户口径 ✓】**个股入场口径与区间阈值** ✗→✓
-    #   动机 ✗✓（用户问"上限/下限在哪儿配置"✓）：此前**不在白名单** ✗ ⇒
-    #   前端"回测配置"页存这 4 个键会被 `save()` **静默过滤** ✗（只能手改 yaml ✓）。
-    #   ⚠️ 它们**只在 yaml 有**（DB 无对应列 ✓ ⇒ 不镜像 ✓，同上面 4 键 ✓）。
-    'adx_entry_range',     # ★ **[下限, 上限]** ✓（默认 [21, 30] ✓，**开区间** ✓）
-    'adx_dir_mode',        # 方向口径 ✓（默认 two_day ✓）
-    # ★★【2026-09-30 用户要求 ✓】**个股放行新增「`close(T-1) > MA20`」** ✗→✓ ★★
-    #   用户原话 ✓："**个股放行过滤增加 t-1(close) > ma20**" ✓
-    #   ⚠️ **只约束首仓** ✗✓（加仓仍只看 `dir=上升` ✓ —— 用户 2026-09-29 定稿 ✓）
-    #   ⚠️ 默认 **true** ✓（= 用户要的口径 ✓）；置 `false` = **旧行为** ✓（A/B 对比用 ✓）
-    'adx_entry_require_above_ma',
-    'adx_entry_ma_period',         # ★ MA 周期 ✓（默认 20 ✓ = 用户原话 `MA20` ✓；2~250 ✓）
-    # ★★【2026-10-04 用户要求 ✓】**加仓也判 `close(T-1) > MA20`** ✗→✓（用户答"需要" ✓）★★
-    #   ⚠️ **独立于首仓** ✗✓（`adx_entry_require_above_ma` ✓）——
-    #     加仓口径你 2026-09-29 定稿过"只看 `dir=上升`" ✓ ⇒ 必须能**各自 A/B / 各自回退** ✓
-    'adx_add_require_above_ma',
+    # ★★【2026-12-15 七态】**旧个股 ADX 入场参数已废弃移除**：
+    #   `adx_entry_range` / `adx_entry_bands` / `adx_entry_mode` /
+    #   `adx_entry_require_above_ma` / `adx_add_require_above_ma` / `adx_entry_ma_period`
+    #   ⇒ 由七态参数 `regime7_*` 替代；个股判定与大盘共用同一套参数与权限表。
+    'adx_dir_mode',        # 方向口径（兼容保留；七态判定固定复用两日同向）
     # ★【2026-09-28 用户口径 ✓】**大盘（指数）参数** ✓（供「当日仓位上限」用 ✓）
     #   ⚠️ 原「大盘 ADX 硬闸门」**已整体取消** ✗（"由仓位上限总控"✓）
     #     ⇒ `enable_index_adx_filter` / `index_adx_entry_threshold` 两键**已删除** ✗
@@ -116,52 +105,21 @@ EXTRA_KEYS: Tuple[str, ...] = (
     #     `false` = **只认 `dir=上升`** ✓（逐字旧行为 ✓，A/B 用 ✓）
     #   ⚠️ **只作用于规则1** ✗✓（规则2 / 兜底 / **兜底⇒板块回退** 一律不动 ✓
     #     —— 用户 2026-10-09："不改规则2，也不改兜底回退规则2的条件" ✓）
-    # ★★【2026-11-12 用户要求 ✓】**仓位规则 v2.2 各档位仓位前端可设** ✗→✓ ★★
-    #   用户原话 ✓："请修改系统前端，可以在前端设置各档位仓位" ✓
-    #   · `index_cap_rule_mode`：`legacy`（默认 ✓ = 旧口径零变化 ✓）/ `v22`（四档 + r5 ✓）；
-    #   · `index_cap_v22_b1/b2/b3` = 四档分界（默认 **25/35/45** ✓，必须 b1<b2<b3 ✓，
-    #     非法 ⇒ 告警并整体回落默认 ✓）；
-    #   · `index_cap_v22_r1..r5` = 各档仓位（默认 **1.0 / 0.5 / 0.3 / 0.3 / 0.5** ✓）；
-    #     `index_cap_v22_other_ratio` = 其余情形（默认 **0** ⇒ 不允许开仓 ✓）；
-    #   · v22 的 MA 周期**复用** `index_cap_ma_period`（默认 20 ✓，不另设键 ✓）。
-    #   ⚠️ **必须登记** ✗✓（否则前端保存被 `save()` 静默过滤 ✗，本项目血泪见 :57-59 ✓）；
-    #     登记后 `TestExtraKeysAllHaveFrontendControls` 强制"有键必有控件"✓（已同步补 index.html + backtest.js）。
-    # ★★【2026-11-12 用户要求 ✓】**v2.2 每档独立配置**（阈值 / 方向 / 均线 / 仓位）★★
-    #   每档 5 键 × 5 档 + 其他档比例 = 26 键 ✓：
-    #     · `_min` / `_max`：ADX 区间（左闭右开 ✓；空 = 无界 ✓）
-    #     · `_dir`：`both_up`（ADX↑∧指数↑）/ `adx_down_index_up`（ADX↓∧指数↑）/ `any`
-    #     · `_ma`：`above_ma`（要求收盘>MA）/ `none`
-    #     · `_ratio`：该档仓位上限
-    #   ⚠️ 必须登记 ✓（否则前端保存被 `save()` 静默过滤 ✗）
-    # ★【2026-11-12 ✓】旧规则1(25~45)/旧规则2（高优先）✓
-    'index_cap_high_adx',
-    'index_cap_high_adx_upper',
-    'index_cap_high_ratio',
-    'index_cap_high_min_days',
-    'index_cap_low_adx',
-    'index_cap_low_ratio',
-    'index_cap_low_min_days',
-    'index_cap_low_require_above_ma',
-    'index_cap_ret60_floor',
-    'index_cap_ret60_ma_period',
-    # ★【2026-11-12 ✓】**三条规则逐条开关**（true=启用 ✓ 默认；false=停用 ✓ 供回测 A/B）
-    'index_cap_rule1_enabled',
-    'index_cap_rule2_enabled',
-    'index_cap_rule3_enabled',
-    # ★【2026-11-12 ✓】旧规则1(25~45)/旧规则2（高优先）✓
-    'index_cap_v22_r5_min',
-    'index_cap_v22_r5_max',
-    'index_cap_v22_r5_dir',
-    'index_cap_v22_r5_ma',
-    'index_cap_v22_r5_ratio',
-    'index_cap_v22_r5_pos',
-    'index_cap_v22_other_ratio',
-    # ★★【2026-09-30 用户要求 ✓】**规则2 的附加条件** ✗→✓ ★★
-    #   用户原话 ✓："大盘仓位控制规则：**adx<18 时增加条件，dir 上升，而且 >ma20**" ✓
-    #   ① 满足 ⇒ 规则2 的 50% 档 ✓；② 不满足（**收盘 ≤ MA20** ✓ / MA 不足 ✓）⇒ 落**兜底**档 ✓
-    #   ⚠️ 默认 **true** ✓（= 用户要的口径 ✓）；置 `false` = **旧行为** ✓（`ADX<18 ∧ 上升` 即 50% ✓）
-    #      —— 供 **A/B 对比** ✓
-    'index_cap_ma_period',          # ★ MA 周期 ✓（默认 20 ✓ = 用户原话 `MA20` ✓；2~250 ✓）
+    # ★★【2026-12-15 七态】**七态判定与仓位上限参数**（替换旧 v2.2/legacy）
+    'regime7_adx_threshold',
+    'regime7_di_deadband',
+    'regime7_di_confirm_days',
+    'regime7_state_confirm_days',
+    'regime7_price_lookback',
+    'regime7_price_band',
+    'regime7_ma_period',
+    'regime7_cap_range',
+    'regime7_cap_bull_sprout',
+    'regime7_cap_bull_strong',
+    'regime7_cap_bull_weak',
+    'regime7_cap_bear_sprout',
+    'regime7_cap_bear_strong',
+    'regime7_cap_bear_weak',
     # ★★【2026-10-10 用户要求 ✓】**三条「拥挤度应用阈值」搬上前端** ✗→✓ ★★
     #   用户原话 ✓："**板块拥挤度的相关应用阈值作为参数在前端设置。**" ✓
     #   · 两条 ✓（都只作用于**科创板 / 创业板** ✓；其余票不适用 ✓）：
@@ -212,23 +170,15 @@ EXTRA_KEYS: Tuple[str, ...] = (
     #     / `adx_scaled`（**基础**档 ×1.0 ✓ ＋ 强趋势时【放宽】档 ✓）；
     #   · `trailing_adx_k_wide` ✓：**放宽**档倍数 ✓（默认 **1.5** ⇒ 8% → 12% ✓）；
     #     ⚠️ **基础档没有键** ✗✓（固定 ×1.0 = 现状 ✓）—— 这是"简化为 2 档"的一半 ✓；
-    #   · `trailing_adx_wide_hold_bull` ✓：**保持【放宽】的方向口径** ✓
-    #     （`true`（默认 ✓）= `dir=上升` **∨ 多头**（`+DI > −DI` ✓）；
-    #      `false` ⇒ **只认 `dir=上升`** ✓ = 逐字旧行为 ✓，供 A/B ✓）；
-    #     ⚠️ **进入端不受它影响** ✗✓（仍只认 `dir=上升` ✓ ⇒ 进严出宽 ✓）。
-    #   · ⚠️⚠️ **旧键 `trailing_adx_wide_exit_adx`（缓冲带下沿 20 ✓）已整体删除** ✗✓
-    #     【2026-10-12 用户要求 ✓】："**不需要 adx<20 的缓冲，只要不满足 adx>25，
-    #     dir=上升 ∨ 多头（+DI > −DI ✓）就收紧**" ✓
-    #     ⇒ 保持门槛 = **进入阈值本身** ✓（`index_cap_high_adx` ✓，**不重复设阈值** ✓，
-    #       上沿 = 下沿 ✓）⇒ 该键从 白名单／yaml／前端控件／判定 **一处不留** ✗
-    #       （与"去除 >ma20"那次同纪律 ✓：不留半开档 ✗）。
+    #   · ★【2026-12-16 用户要求 ✓】**放宽档与大盘七态结合**：判据固定为当日七态
+    #     「明确·多·趋势加强」⇒ 无需额外配置键；旧 `trailing_adx_wide_hold_bull`（保持端
+    #     方向口径）随旧 ADX 规则已**整体删除**（白名单／yaml／前端控件／判定一处不留）。
     #   · ⚠️ **必须登记** ✗✓ —— 否则前端保存被 `save()` **静默过滤** ✗
     #     （见上文 `:156-163` 同一坑 ✓）；登记后
     #     `TestExtraKeysAllHaveFrontendControls` 会强制"**有键必有控件**"✓。
     #   · ⚠️ 只在 yaml 有（DB `backtest_config` 无对应列 ✗）⇒ **不镜像 DB** ✗ ✓。
     'trailing_mode',
     'trailing_adx_k_wide',
-    'trailing_adx_wide_hold_bull',
     # ★★【2026-10-10 用户要求 ✓】**加仓标的止损的 3 键：已从白名单「注销」** ✗→✓ ★★
     #   用户原话 ✓："**前端去除加仓标的止损的相关设置，默认为否，不启用**" ✓
     #   · 原文案（2026-10-09 ✓）是**登记**这 3 键 ✓，理由 = "不登记 ⇒ 前端保存被静默过滤"✗；

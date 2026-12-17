@@ -419,7 +419,7 @@ class BacktestEngine:
                 _kv('trailing_drawdown_pct', 8),
                 _kv('trailing_mode', 'fixed'),
                 _kv('trailing_adx_k_wide', 1.5),
-                _kv('trailing_adx_wide_hold_bull', True),
+                '放宽判据=大盘七态「明确·多·趋势加强」',
                 '触发阈值=5%（**硬编码** ✓）',
             ]),
         ]
@@ -447,24 +447,40 @@ class BacktestEngine:
         }
         try:
             from trading.stock_adx_filter import (is_adx_filter_enabled,
-                                                  is_entry_above_ma_required,
-                                                  resolve_entry_ma_period)
+                                                  resolve_use_signal_day)
+            from trading.index_adx_filter import resolve_regime7_rules
+            _r7 = resolve_regime7_rules(config)
             snap['stock_adx'] = {
                 'enabled': is_adx_filter_enabled(config),
-                'require_above_ma': is_entry_above_ma_required(config),
-                'ma_period': resolve_entry_ma_period(config)}
+                'mode': 'regime7',
+                'use_signal_day': resolve_use_signal_day(config),
+                'rules': '首仓=允许买状态且排除震荡；加仓=仅震荡/明确·多三态且排除震荡；明确·空三态=强制清仓',
+                'adx_threshold': _r7['adx_threshold'],
+                'di_deadband': _r7['di_deadband'],
+                'di_confirm_days': _r7['di_confirm_days'],
+                'state_confirm_days': _r7['state_confirm_days'],
+                'price_lookback': _r7['price_lookback'],
+                'price_band': _r7['price_band'],
+                'ma_period': _r7['ma_period']}
         except Exception:
             pass
         try:
             from trading.index_adx_filter import (is_index_position_cap_enabled,
-                                                  resolve_cap_low_require_above_ma,
-                                                  resolve_cap_ma_period,
-                                                  resolve_index_adx_code)
+                                                  resolve_index_adx_code,
+                                                  resolve_regime7_rules)
+            _r7 = resolve_regime7_rules(config)
             snap['index_cap'] = {
                 'enabled': is_index_position_cap_enabled(config),
-                'require_above_ma': resolve_cap_low_require_above_ma(config),
-                'ma_period': resolve_cap_ma_period(config),
-                'index_code': resolve_index_adx_code(config)}
+                'mode': 'regime7',
+                'index_code': resolve_index_adx_code(config),
+                'adx_threshold': _r7['adx_threshold'],
+                'di_deadband': _r7['di_deadband'],
+                'di_confirm_days': _r7['di_confirm_days'],
+                'state_confirm_days': _r7['state_confirm_days'],
+                'price_lookback': _r7['price_lookback'],
+                'price_band': _r7['price_band'],
+                'ma_period': _r7['ma_period'],
+                'position_caps': dict(_r7['position_caps'])}
         except Exception:
             pass
         try:
@@ -478,13 +494,13 @@ class BacktestEngine:
         #   口径 ✓：**取"生效值"** ✓（`_eff` = 配置 > yaml > 预设 > 默认 ✓，与全表一致 ✓）；
         #     倍数 / 保持口径走**模块解析器** ✓（它们自带宽容与回落 ✓，与判定**同一真值** ✓）。
         try:
-            from trading.trailing_stop import (resolve_hold_bull, resolve_k_wide)
+            from trading.trailing_stop import WIDE_REGIME7_STATE, resolve_k_wide
             snap['trailing'] = {
                 'enabled': _eff('enable_trailing_stop', config, ec, True),
                 'mode': _eff('trailing_mode', config, ec, 'fixed'),
                 'drawdown_pct': _eff('trailing_drawdown_pct', config, ec, 8),
                 'k_wide': resolve_k_wide(config),
-                'hold_bull': resolve_hold_bull(config)}
+                'wide_state': WIDE_REGIME7_STATE}
         except Exception:
             pass                                       # 取不到就不放 ✗（绝不抛 ✓）
         if extra:
@@ -764,7 +780,33 @@ class BacktestEngine:
                     if len(new_positions) < len(positions):
                         logger.info(f"合并重复持仓: {len(positions)} -> {len(new_positions)}")
                     positions = new_positions
-                
+
+                # ★★【2026-12-16 七态 MVP4】日级市场状态：每日**只判一次**（卖出前先定）
+                #   · 用户口径："每天处理卖出，买入前判定当日状态，确定当日仓位上限；
+                #     不是每只股票分别判定"；设计说明书 §4.7 / §6.2。
+                #   · 卖出阶段仅用 `force_clear`（★2026-12-17：任一明确·空态 ⇒ 强制清仓）；
+                #   · 买入阶段直接复用 `_day_dec`（状态/上限当日固定），不再逐票判大盘。
+                from trading.index_adx_filter import (
+                    backtest_gate_config as _bt_cfg,
+                    format_daily_decision_result,
+                    is_index_position_cap_enabled,
+                    regime7_daily_decision)
+                _gate_cfg = _bt_cfg(config)
+                # ★【2026-12-16 用户要求 ✓】**市场环境（七态）判定信息每日必打**：
+                #   开盘处理（卖出/买入）前只判一次并打印；即使 `enable_index_position_cap`
+                #   关闭也照常展示七态/上限（仅闸门不生效）✓。
+                _day_dec = regime7_daily_decision(
+                    current_date,
+                    self._current_position_ratio(
+                        current_date, positions, current_capital),
+                    _gate_cfg)
+                logger.info(format_daily_decision_result(current_date, _day_dec))
+                _force_clear_today = bool(is_index_position_cap_enabled(_gate_cfg)
+                                          and _day_dec.get('enabled', True)
+                                          and _day_dec.get('force_clear'))
+                # 强制清仓当日的大盘七态（供 `_process_sell` 日志留痕真实状态）
+                self._day_force_clear_state = str(_day_dec.get('state') or '')
+
                 # 处理卖出（如果有持仓）
                 if positions:
                     logger.info(f"开始执行卖出操作，当前持仓数: {len(positions)}")
@@ -782,7 +824,9 @@ class BacktestEngine:
                         profit_rate = (position_profit / pos['buy_amount']) * 100 if pos['buy_amount'] > 0 else 0.0
                         logger.info(f"  {i+1}. {pos['stock_code']} {pos['stock_name']}: 持仓数量={pos['quantity']}, 成本价={pos['buy_price']:.2f}, 昨日收盘价={prev_close_str}, 持仓市值={position_value:.2f}, 持仓收益={position_profit:.2f}({profit_rate:.2f}%)")
                     
-                    positions, sell_records = self._process_sell(positions, current_date, config)
+                    self._day_force_clear = _force_clear_today
+                    positions, sell_records = self._process_sell(
+                        positions, current_date, config)
                     logger.info(f"卖出操作完成，卖出 {len(sell_records)} 笔交易，剩余持仓数: {len(positions)}")
                     
                     # 更新资金（卖出资金立即可用，净金额已扣除成本）
@@ -798,7 +842,7 @@ class BacktestEngine:
                         logger.info(f"当日卖出股票: {list(today_sold_stocks)}")
                     else:
                         logger.info("当日无卖出股票")
-                
+
                 # 检查股票池移除条件（在选股之前执行，使用前一日收盘价）
                 if self.buy_candidate_pool:
                     logger.info(f"开始检查股票池移除条件，当前股票池数量: {len(self.buy_candidate_pool)}")
@@ -827,8 +871,8 @@ class BacktestEngine:
                 #   ⇒ 若允许 yaml 把它配成"当天"✗ ⇒ **前视** ✗✗（曲线虚高、实盘复现不出 ✗）
                 #   ⇒ 用 `backtest_gate_config()` 钉死 ✓（与下方买入分支**同一份** ✓
                 #     ⇒ "跳过选股 ✓ / 仓位上限 ✓ / 个股闸门 ✓"三者**必然同一时点** ✓）。
-                from trading.index_adx_filter import backtest_gate_config as _bt_cfg
-                _no_new = self._day_no_new_position(current_date, _bt_cfg(config))
+                _no_new = self._day_no_new_position(current_date, _gate_cfg,
+                                                    day_dec=_day_dec)
                 if _no_new is not None:
                     candidate_stocks = []
                     logger.info(
@@ -922,6 +966,54 @@ class BacktestEngine:
                 
                 # 记录当日已买入的股票代码
                 today_bought_stocks = set()
+                
+                # ★★【2026-12-17 用户要求 ✓】仓位上限 0 / 持仓达到或超过上限
+                #   ⇒ 买入仅处理加仓：**循环前一次性拆分候选池**，非持仓候选不进入循环
+                #   （不再逐票调择时策略/闸门 ⇒ 提升性能）；趋势加强（force_clear）
+                #   ⇒ 整段买入跳过（含加仓）；候选池全部保留（跨日持久 ✓）。
+                #   时点：回测信号日 = T-1（`_day_dec` 由 `backtest_gate_config` 钉死），
+                #   持仓比例 = T-1 收盘估值（`_current_position_ratio`，按日缓存）。
+                _orig_pool_iter = list(pool_iter)
+                _buy_mode = {'mode': 'normal', 'why': '', 'cap': None, 'ratio': None}
+                _buy_skipped = []
+                try:
+                    from trading.index_adx_filter import (
+                        split_add_only_candidates as _split_add_only,
+                        zero_cap_buy_mode as _zero_cap_mode)
+                    _buy_mode = _zero_cap_mode(
+                        _day_dec,
+                        self._current_position_ratio(current_date, positions,
+                                                     current_capital))
+                    if _buy_mode['mode'] == 'skip_all':
+                        # 强制清仓日：不进入候选循环，全部候选原样保留
+                        _buy_skipped = _orig_pool_iter
+                        pool_iter = []
+                        logger.info(
+                            f"【买入阶段跳过】{current_date} 七态="
+                            f"{(_day_dec or {}).get('state')} ⇒ 强制清仓日，买入阶段整体跳过"
+                            f"（含加仓），候选 {len(_orig_pool_iter)} 只全部保留")
+                    elif _buy_mode['mode'] == 'add_only':
+                        # 仅保留持仓候选进入循环；非持仓候选不循环处理、直接保留
+                        _split = _split_add_only(_orig_pool_iter, _holding_codes)
+                        pool_iter = _split['add']
+                        _buy_skipped = _split['skip']
+                        if _buy_mode['why'] == 'zero_cap':
+                            _why_txt = (f"当日仓位上限=0%（七态="
+                                        f"{(_day_dec or {}).get('state')}）")
+                        else:
+                            _why_txt = (f"当前持仓={(_buy_mode['ratio'] or 0.0):.2%} ≥ "
+                                        f"当日上限={(_buy_mode['cap'] or 0.0):.0%}"
+                                        f"（七态={(_day_dec or {}).get('state')}）")
+                        logger.info(
+                            f"【买入模式】{current_date} {_why_txt} ⇒ 仅处理加仓："
+                            f"候选 {len(_orig_pool_iter)} 只，持仓/加仓 {len(pool_iter)} 只，"
+                            f"跳过非持仓 {len(_buy_skipped)} 只（保留在池中，不逐票处理）")
+                except Exception as _buy_mode_err:
+                    # 判据异常 ⇒ 退回原逻辑（绝不改变既有行为）
+                    logger.debug(f'【买入模式】判定异常，按原逻辑处理: {_buy_mode_err}')
+                    pool_iter = _orig_pool_iter
+                    _buy_mode = {'mode': 'normal', 'why': '', 'cap': None, 'ratio': None}
+                    _buy_skipped = []
                 
                 # ★ `pool_iter` 已在上方**池排序**段算好 ✓（REQ-2026-008 ✓）——
                 #   改为 `rank_pool(...)` ⇒ 兼容旧键 `reverse_pool_order`（0 正序 / 1 倒序 ✓，
@@ -1099,66 +1191,35 @@ class BacktestEngine:
                             remaining_candidates.append(candidate)
                             continue
 
-                    # ---------- ★【2026-09-28 用户口径 ✓】**开新仓只由「当日仓位上限」总控** ----------
-                    #   用户原话 ✓："上一轮的『大盘 ADX 首仓闸门』（ADX>25 ∧ dir上升 才许开首仓）
-                    #     **这个规则取消，由仓位上限总控**" ✓
-                    #   ⇒ 原「大盘 ADX 硬闸门」（`index_adx_entry_gate` ✓）**已整体删除** ✗
-                    #     （它的"非 `ADX>25 ∧ 上升` 就不许开仓"职责，已由仓位上限的
-                    #      **「其他 ⇒ 0%」**档承担 ✓；且 `ADX<18 ∧ 上升` 现在**允许**开仓、
-                    #      只限 50% ✓ —— 这正是用户规则2 ✓，硬闸门在时它被整段挡死 ✗）。
-                    # ★【2026-10-07 审计修复 ✓】本函数内**大盘与个股共用**的闸门 cfg ✓
-                    #   （钉死"前一根" ✓ ⇒ 两者**不可能**分时点 ✓；须在 `if` 之前定义 ✓
-                    #     —— 因为个股闸门在 `if existing_pos is None` **之外**也要用 ✓）
-                    from trading.index_adx_filter import backtest_gate_config as _bt_cfg
-                    _gate_cfg = _bt_cfg(config)
-                    if existing_pos is None:
-                        # ★【2026-09-28 用户口径 ✓】**当日仓位上限** ✓（**仅约束开新仓** ✗加仓）
-                        #   规则 ✓：大盘 `ADX>25` **连续 ≥2 天**（★ 门槛日须"后一天>前一天"✓，
-                        #     越过门槛后只要求 `>25 ∧ 方向` ✓）∧ ★**方向 = `dir上升` 或
-                        #     `多头`（`+DI>−DI` ✓ —— REQ-2026-011 ✓；`index_cap_high_allow_bull`
-                        #     = `false` ⇒ **只认 `dir上升`** ✓）** ⇒ 100% ✓；
-                        #     `ADX<18` ∧ `dir上升` ⇒ 50% ✓；**其他 ⇒ 0% ⇒ 不允许开仓** ✓；
-                        #     **持仓 ≥ 上限 ⇒ 停开新仓** ✓
-                        #   ★【2026-10-08 用户要求 ✓】规则1 追加「连续 ≥2 天」✓（可配
-                        #     `index_cap_high_min_days` ✓）
-                        #   ★★【2026-10-13 用户要求 ✓】规则2 **也**追加同一门槛 ✗→✓
-                        #     （`index_cap_low_min_days` ✓，默认 2 ✓）
-                        #     ———— 上面原句"**只有规则1** 有此要求 ✗ 规则2 不受影响"**已作废** ✗✓
-                        #   ⚠️ **加仓不检查** ✗（本块只在 `existing_pos is None` ✓ 内 ✓）
-                        #   ⚠️ 比例口径 ✓ = `1 − 现金/总资产` ✓（与凯利同用**前一日收盘价** ✓
-                        #     估值 ⇒ 无未来函数 ✓；**按日缓存** ✓ 见 `_current_position_ratio` ✓）
-                        #   ⚠️ 防前视 ✓：上限判定内部只用 **T-1** ✓（见 `index_adx_filter` ✓）
-                        from trading.index_adx_filter import (
-                            format_index_position_cap_result, index_position_cap_gate,
-                            is_index_position_cap_enabled)
-                        if is_index_position_cap_enabled(_gate_cfg):
-                            _cur_ratio = self._current_position_ratio(
-                                current_date, positions, current_capital)
-                            _cap_gate = index_position_cap_gate(
-                                current_date, _cur_ratio, _gate_cfg,
-                                stock_code=stock_code)     # ★ 板块回退需知其所属板块 ✓
-                            # ★★【2026-10-05 用户要求 ✓】**板块回退** ✗→✓ ★★
-                            #   全A 兜底 0% ✗ 时：若本票属**科创板/创业板** 且该板块指数
-                            #   （`000688.SH` ✓ / `399006.SZ` ✓）**放行** ⇒ 按**部分放行**
-                            #   （规则2 比例 ✓）；**其它板块的票仍 0%** ✗✓。
-                            #   ⚠️ 判据/阈值全在 `index_adx_filter` ✓（本处**不写阈值** ✗）。
-                            # ★★【研究新增 ✓】市场广度上限（默认**关闭** ✗，`enable_breadth_cap` 开启）
-                            #   与 ADX 上限取 min；恐慌段（广度<22% 且指数60日回撤>8%）
-                            #   允许 30% 的“恐慌例外”（只建议给反转型策略用）。
-                            #   ⚠️ 默认关闭 ⇒ 不传该键时行为与改动前**逐字一致** ✓。
+                    # ---------- ★【2026-12-16 七态 MVP4】**当日日级七态决策**（每日已判一次，此处只引用）
+                    #   设计说明书 §4.7：取消逐票调用 `index_position_cap_gate`；
+                    #   · 首仓：当日 `allow_buy` 且 当前持仓比例 < 当日仓位上限；
+                    #   · 加仓：仅当日 `allow_add_today`（不受仓位上限控制）；
+                    #   · 强制清仓日：禁止开新仓 + 禁止加仓；
+                    #   · 状态/上限来自 `_day_dec`（同一交易日固定 ⇒ 不随个股顺序漂移）。
+                    from trading.index_adx_filter import (
+                        daily_decision_gate as _day_gate,
+                        format_index_position_cap_result,
+                        is_index_position_cap_enabled)
+                    if is_index_position_cap_enabled(_gate_cfg) and _day_dec is not None:
+                        _cur_ratio = self._current_position_ratio(
+                            current_date, positions, current_capital)
+                        _is_add_now = existing_pos is not None
+                        _cap_gate = _day_gate(_day_dec, _cur_ratio,
+                                              is_add=_is_add_now)
+                        if not _is_add_now:
+                            # ★ 广度上限（可选，默认关闭）：与当日七态上限取 min
                             _breadth_gate = None
                             if _gate_cfg.get('enable_breadth_cap'):
                                 try:
                                     from trading.market_breadth_filter import (
                                         breadth_position_cap, combine_caps)
-                                    # ★ 恐慌例外**按策略白名单**：只给反转型策略
                                     _bp = bool(_gate_cfg.get('breadth_panic_bypass', True))
                                     _wl = _gate_cfg.get('breadth_panic_strategies')
                                     if _wl:
                                         _names = (_wl if isinstance(_wl, (list, tuple, set))
                                                   else [x.strip() for x in str(_wl).split(',') if x.strip()])
                                         _bp = _bp and (strategy_name in _names)
-                                    # ★ 防前视：与 ADX 上限同一时点（T-1 收盘）
                                     try:
                                         _bdate = self._get_previous_trading_day(current_date)
                                     except Exception:
@@ -1173,7 +1234,7 @@ class BacktestEngine:
                             if _breadth_gate is not None:
                                 if (_breadth_gate['rule'] == 'panic_bypass'
                                         and _breadth_gate['cap'] > 0):
-                                    _cap_ok = True      # 恐慌例外：绕过 ADX 的 0% 档
+                                    _cap_ok = True      # 恐慌例外：绕过七态 0% 档
                                 if _cap_ok and _cur_ratio >= _breadth_gate['cap']:
                                     _cap_ok = False
                             if not _cap_ok:
@@ -1190,17 +1251,30 @@ class BacktestEngine:
                                         f"{format_index_position_cap_result(_cap_gate)}")
                                 remaining_candidates.append(candidate)
                                 continue
-                            if _breadth_gate is not None:
-                                logger.info(f"【仓位上限】{current_date} {stock_code} "
-                                            f"{stock['stock_name']}: ADX="
-                                            f"{format_index_position_cap_result(_cap_gate)} | "
-                                            f"广度={_breadth_gate.get('breadth')} "
-                                            f"规则={_breadth_gate['rule']} "
-                                            f"最终上限={_breadth_gate['cap']}")
-                            else:
-                                logger.info(f"【仓位上限】{current_date} {stock_code} "
-                                            f"{stock['stock_name']}: "
-                                            f"{format_index_position_cap_result(_cap_gate)}")
+                            # ★【2026-12-16 用户要求 ✓】逐票买入仍展示「当前持仓 vs 当日上限」比较
+                            #   （只引用当日已判定的七态上限，不重判状态 ✓）
+                            logger.info(
+                                f"【仓位上限】{current_date} {stock_code} "
+                                f"{stock['stock_name']}: "
+                                f"{format_index_position_cap_result(_cap_gate)}"
+                                + (f" | 广度={_breadth_gate.get('breadth')} "
+                                   f"规则={_breadth_gate['rule']} "
+                                   f"最终上限={_breadth_gate['cap']}"
+                                   if _breadth_gate is not None else ''))
+                        else:
+                            # 加仓：仅看当日 allow_add_today（不受仓位上限控制）
+                            if not _cap_gate['passed']:
+                                logger.info(
+                                    f"【未买入】{stock_code} {stock['stock_name']}: "
+                                    f"{format_index_position_cap_result(_cap_gate)}")
+                                remaining_candidates.append(candidate)
+                                continue
+                            logger.info(
+                                f"【仓位上限·加仓】{current_date} {stock_code} "
+                                f"{stock['stock_name']}: "
+                                f"{format_index_position_cap_result(_cap_gate)}"
+                                f"（加仓不受仓位上限控制；当前持仓={_cur_ratio:.2%} "
+                                f"当日上限={(_cap_gate.get('cap') or 0.0):.0%}）")
 
                     # ---------- 【2026-09-26 §5.6】个股 ADX 闸门 ✓（**首仓 + 加仓 均生效** ✗✓）----------
                     #   首仓 ✓：只做 ADX 判定 ✓（K线过滤已在上方 ✓）
@@ -1489,6 +1563,13 @@ class BacktestEngine:
                     
                     # 买入成功仍保留在股票池中
                     remaining_candidates.append(candidate)
+                
+                # 仅处理加仓/跳过日：把未进入循环的非持仓候选按原池顺序合并回池
+                if _buy_skipped:
+                    _kept_ids = {id(c) for c in remaining_candidates}
+                    _skip_ids = {id(c) for c in _buy_skipped}
+                    remaining_candidates = [c for c in _orig_pool_iter
+                                            if id(c) in _kept_ids or id(c) in _skip_ids]
                 
                 # 更新可买股票池（保留所有股票，不因买入而移出）
                 self.buy_candidate_pool = remaining_candidates
@@ -3372,28 +3453,45 @@ class BacktestEngine:
         except Exception:
             return True
 
-    def _day_no_new_position(self, current_date, config: Dict):
+    def _day_no_new_position(self, current_date, config: Dict, day_dec: Optional[Dict] = None):
         """★【2026-09-29 用户要求 ✓】**当日是否"不开新仓"**（供**日级跳过选股** ✓）
 
         用户口径 ✓："回测时，如果判定当日**不开新仓**，跳过选股执行过程，
         直接返回选股结果为 0" ✓ + "**建议作为开关参数，便于对比回测效果**" ✓。
 
-        Returns:
-            命中 ⇒ `index_position_cap` 结果（含 `rule` ✓，用于日志 ✓）；否则 `None` ✓
+        Args:
+            current_date: 执行日
+            config: 配置
+            day_dec: 当日已判定的七态决策（`regime7_daily_decision` 结果）；
+                传入 ⇒ **直接消费，绝不再判一次**（七态口径：`allow_buy=False` /
+                `force_clear=True` / 上限 0% 任一命中 ⇒ 当日不开新仓 ⇒ 跳过选股）。
 
-        ⚠️ **只判档位** ✗✓（不传持仓比例 ✓）：`cap<=0` 只由"**其他档**"决定 ✓
-          （`18≤ADX≤25` / `dir≠上升` / 缺数据 ✓），与持仓无关 ✓；
-          "持仓 ≥ 上限 ⇒ 停"属**逐票**判定 ✓，仍由首仓分支的
-          `index_position_cap_gate` 负责 ✓ —— **两处同一实现** ✗✓（不会出现口径相冲 ✗）。
+        Returns:
+            命中 ⇒ 当日七态决策（含 `rule` ✓，用于日志 ✓）；否则 `None` ✓
+
+        ⚠️ **只判档位** ✗✓（不传持仓比例 ✓）：
+          "持仓 ≥ 上限 ⇒ 停"仍由买入阶段按当日决策逐票比对负责 ✓。
         ⚠️ **开关** ✓：`skip_selection_when_no_new_position`（默认 true ✓）；
           设 `false` ⇒ 恒返回 None ⇒ **旧流程** ✓（选股/评分照跑、结果置 0 ✓）。
-        ⚠️ 防前视 ✓：`index_position_cap` 内部只用 **T-1** ✓（见 `index_adx_filter` ✓）。
-        ⚠️ 任何异常 ⇒ 返回 None ✓（**绝不改变原行为** ✗✓ —— 这只是一步"省算力"优化 ✓）。
+        ⚠️ 防前视 ✓：`day_dec` 由 `backtest_gate_config` 钉死 T-1 ✓。
+        ⚠️ 任何异常 ⇒ 返回 None ✓（**绝不改变原行为** ✗✓）。
         """
         try:
             from trading.index_adx_filter import (index_position_cap,
                                                   is_index_position_cap_enabled)
             if not self._skip_selection_switch(config):
+                return None
+            if day_dec is not None:
+                if not day_dec.get('enabled', True):
+                    return None
+                cap_val = day_dec.get('position_cap', day_dec.get('cap'))
+                try:
+                    cap_val = float(cap_val or 0.0)
+                except (TypeError, ValueError):
+                    cap_val = 0.0
+                if (not day_dec.get('allow_buy')) or bool(day_dec.get('force_clear')) \
+                        or cap_val <= 0.0:
+                    return day_dec
                 return None
             if not is_index_position_cap_enabled(config):
                 return None
@@ -4137,7 +4235,8 @@ class BacktestEngine:
             logger.debug(f'三日未创新高判定异常({stock_code}): {e}')
             return False, False, '判定异常'
 
-    def _process_sell(self, positions: List[Dict], current_date: date, config: Dict) -> Tuple[List[Dict], List[Dict]]:
+    def _process_sell(self, positions: List[Dict], current_date: date, config: Dict,
+                      force_clear: Optional[bool] = None) -> Tuple[List[Dict], List[Dict]]:
         """处理卖出操作
         
         职责划分：
@@ -4148,10 +4247,16 @@ class BacktestEngine:
             positions: 持仓列表
             current_date: 当前日期
             config: 回测配置
+            force_clear: 当日大盘七态是否触发强制清仓（任一明确·空态）；
+                真 ⇒ 全部持仓清仓（停牌/跌停豁免），清仓卖出类型
+                `SELL_TYPE_REGIME7_FORCE_CLEAR`；
+                `None` ⇒ 取 run() 当日设定的 `self._day_force_clear`（兼容旧三参调用/测试替身）
             
         Returns:
             (剩余持仓列表, 卖出记录列表)
         """
+        if force_clear is None:
+            force_clear = bool(getattr(self, '_day_force_clear', False))
         remaining_positions = []
         sell_records = []
         
@@ -4308,9 +4413,38 @@ class BacktestEngine:
             is_trailing = False   # 移动止损是否生效（供触发标签 / 判据留痕，不再靠比大小猜）
             reduce_quantity = 0
             sell_quantity = position['quantity']
+
+            # ★★【2026-12-16 七态 MVP4】**强制清仓**（★2026-12-17：任一明确·空态）优先级最高
+            #   · 停牌：上方已提前 continue（保留持仓）；
+            #   · 跌停（开盘即跌停无法卖出）⇒ 豁免，状态仍为明确·空时次日重试；
+            #   · 仅 T+1 可卖（hold_days>0）⇒ 当日买入不触发。
+            _fc_exempt = False
+            _fc_state = str(getattr(self, '_day_force_clear_state', '') or '明确·空')
+            if force_clear and hold_days > 0:
+                _open_price = self._get_stock_price(stock_code, current_date, 'open')
+                _limit_down = False
+                if _open_price is None or _open_price <= 0:
+                    _open_price = sell_price
+                try:
+                    from trading.buy_filter import is_limit_down
+                    _limit_down = is_limit_down(_open_price, signal_close, stock_code,
+                                                stock_name)
+                except Exception as _e:
+                    logger.debug(f'  {stock_code} 跌停判定异常({_e}) ⇒ 按未跌停处理 ✓')
+                if _limit_down:
+                    _fc_exempt = True
+                    logger.info(
+                        f"  {stock_code} {stock_name} - 【七态·强制清仓】当日跌停"
+                        f"（开盘={_open_price}）⇒ 豁免卖出，保留持仓"
+                        f"（状态仍为{_fc_state}时次日重试 ✓）")
+                else:
+                    sell_type = 'regime7_force_clear'
+                    logger.info(
+                        f"  {stock_code} {stock_name} - 【七态·强制清仓】"
+                        f"信号日大盘七态={_fc_state} ⇒ T 日开盘清仓")
             
             # T+1规则：当天买入的股票不能当天卖出
-            if hold_days > 0:
+            if hold_days > 0 and not sell_type and not _fc_exempt:
                 # 1. 先检查止盈止损（优先级最高）
                 #   ★【2026-10-10 修复 ✓】**判据 = `signal_return_rate`（T-1 收盘 ✓）** ✗✓
                 #     —— 绝不能再拿"T 日开盘价"算的 `return_rate` 来判断（那是**前视** ✗✓）；
@@ -4538,7 +4672,7 @@ class BacktestEngine:
                     except Exception as _e:      # ★ 留痕失败 ⇒ 退回原句 ✓（绝不影响判定 ✗）
                         logger.info(f"  {stock_code} {stock_name} - 无卖出信号，继续持有")
                         logger.debug(f'（判据留痕失败 ✓，不影响判定 ✗）: {_e}')
-            else:
+            elif not _fc_exempt:
                 logger.info(f"  {stock_code} {stock_name} - T+1限制，今日不能卖出")
             
             # 执行卖出操作

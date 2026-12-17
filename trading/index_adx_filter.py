@@ -385,6 +385,7 @@ def clear_index_adx_cache() -> None:
     _CLOSE_DIR_CACHE.clear()                  # ★ v2.2 的收盘 dir 表也要清 ✓（2026-11-12 ✓）
     _RET_CACHE.clear()                        # ★ ret60 序列也要清 ✓（2026-11-03 ✓）
     _DI_CACHE.clear()                         # ★ `+DI`/`−DI` 序列也要清 ✓（2026-10-09 ✓）
+    _REGIME7_SERIES_CACHE.clear()             # ★ 七态序列缓存同清 ✓（2026-12-15 ✓）
 
 
 def _index_of(dates: List[str], signal_date: str,
@@ -1289,6 +1290,8 @@ DEFAULT_CROWDING_SELL_PCT = 99.0
 #: —— 与 `add_stop_rule.SELL_TYPE_ADD_STOP` 同惯例 ✓：**留痕可辨** ✓，
 #: 一眼看出"是拥挤度卖出"✗✓ 而不是 `stop_loss` / `strategy_sell` 混淆 ✓）
 SELL_TYPE_BOARD_CROWDING = 'board_crowding'
+#: ★【2026-12-16 七态 MVP4】强制清仓卖出类型（对话留痕可辨，落库 sell_type ✓）
+SELL_TYPE_REGIME7_FORCE_CLEAR = 'regime7_force_clear'
 
 
 def _board_crowding_at(board: str, state_date: str,
@@ -1535,6 +1538,489 @@ def required_index_codes_for_gate(config: Optional[Dict] = None) -> list:
     return out
 
 
+# ============================================================================
+# ★★【2026-12-15 七态】市场趋势七态仓位上限（替换原 v2.2 三规则 / 旧口径）
+#   规则来源：`doc/市场趋势七态判定与仓位控制规则.docx`
+#   引擎单一实现：`utils/regime7_state.py`（大盘与个股共用）
+# ============================================================================
+REGIME7_STATE_CAPS = (
+    ('震荡', 'regime7_cap_range', 0.0),      # ★2026-12-17：震荡默认 0%（前端可设）
+    ('明确·多·萌芽', 'regime7_cap_bull_sprout', 0.50),
+    ('明确·多·趋势加强', 'regime7_cap_bull_strong', 1.00),
+    ('明确·多·趋势减弱', 'regime7_cap_bull_weak', 0.50),
+    ('明确·空·萌芽', 'regime7_cap_bear_sprout', 0.0),
+    ('明确·空·趋势加强', 'regime7_cap_bear_strong', 0.0),
+    ('明确·空·趋势减弱', 'regime7_cap_bear_weak', 0.0),
+)
+DEFAULT_REGIME7_ADX_THRESHOLD = 30.0
+DEFAULT_REGIME7_DI_DEADBAND = 3.0
+DEFAULT_REGIME7_DI_CONFIRM_DAYS = 3
+DEFAULT_REGIME7_STATE_CONFIRM_DAYS = 1   # ★2026-12-17：不再额外等待状态连续2日确认（大盘/个股共用）
+DEFAULT_REGIME7_PRICE_LOOKBACK = 20
+DEFAULT_REGIME7_PRICE_BAND = 0.015
+DEFAULT_REGIME7_MA_PERIOD = 20
+#: 七态序列缓存：{(index_code, params指纹): {'sig': 表指纹, 'dates': [...], 'by_date': {...}}}
+_REGIME7_SERIES_CACHE: Dict[Tuple, Dict] = {}
+
+
+def _regime7_num(config: Optional[Dict], key: str, default: float,
+                 lo: Optional[float] = None, hi: Optional[float] = None) -> float:
+    """读取七态数值参数（非法/超范围 ⇒ 告警回落默认，绝不抛）"""
+    from utils.backtest_mode import effective
+    raw = effective(key, config, _load_engine_yaml(), default=None)
+    if raw is None or str(raw).strip() == '':
+        return float(default)
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        logger.warning(f'{key}={raw!r} 非法 ⇒ 回落默认 {default:g} ✓')
+        return float(default)
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        logger.warning(f'{key}={raw!r} 超出范围 [{lo}, {hi}] ⇒ 回落默认 {default:g} ✓')
+        return float(default)
+    return v
+
+
+def _regime7_int(config: Optional[Dict], key: str, default: int,
+                 lo: int, hi: int) -> int:
+    """读取七态整数参数（非法/超范围 ⇒ 告警回落默认）"""
+    v = _regime7_num(config, key, float(default))
+    iv = int(v)
+    if not (lo <= iv <= hi):
+        logger.warning(f'{key}={v!r} 超出范围 [{lo},{hi}] ⇒ 回落默认 {default} ✓')
+        return int(default)
+    if abs(v - iv) > 1e-9:
+        logger.warning(f'{key}={v!r} 非整数 ⇒ 取整 {iv} ✓')
+    return iv
+
+
+def resolve_regime7_rules(config: Optional[Dict] = None) -> Dict:
+    """读取七态判定与仓位上限参数（大盘/个股共用同一份口径）"""
+    from utils.regime7_state import Regime7Params
+    adx_threshold = _regime7_num(config, 'regime7_adx_threshold',
+                                 DEFAULT_REGIME7_ADX_THRESHOLD, 0.0, 100.0)
+    if adx_threshold <= 0.0 or adx_threshold >= 100.0:
+        logger.warning(f'regime7_adx_threshold={adx_threshold} 非法 ⇒ 回落默认 '
+                       f'{DEFAULT_REGIME7_ADX_THRESHOLD:g} ✓')
+        adx_threshold = DEFAULT_REGIME7_ADX_THRESHOLD
+    di_deadband = _regime7_num(config, 'regime7_di_deadband',
+                               DEFAULT_REGIME7_DI_DEADBAND, 0.0, 100.0)
+    di_days = _regime7_int(config, 'regime7_di_confirm_days',
+                           DEFAULT_REGIME7_DI_CONFIRM_DAYS, 1, 60)
+    confirm_days = _regime7_int(config, 'regime7_state_confirm_days',
+                                DEFAULT_REGIME7_STATE_CONFIRM_DAYS, 1, 60)
+    lookback = _regime7_int(config, 'regime7_price_lookback',
+                            DEFAULT_REGIME7_PRICE_LOOKBACK, 2, 250)
+    band = _resolve_ratio(config, 'regime7_price_band', DEFAULT_REGIME7_PRICE_BAND)
+    ma_period = _regime7_int(config, 'regime7_ma_period',
+                             DEFAULT_REGIME7_MA_PERIOD, 2, 250)
+    caps: Dict[str, float] = {}
+    for state, key, default in REGIME7_STATE_CAPS:
+        caps[state] = _resolve_ratio(config, key, default)
+    params = Regime7Params(
+        adx_threshold=adx_threshold, di_deadband=di_deadband,
+        di_confirm_days=di_days, state_confirm_days=confirm_days,
+        price_lookback=lookback, price_band=band, ma_period=ma_period,
+        position_caps=tuple(caps.items()),
+    )
+    out = dict(caps)
+    out.update({
+        'adx_threshold': adx_threshold, 'di_deadband': di_deadband,
+        'di_confirm_days': di_days, 'state_confirm_days': confirm_days,
+        'price_lookback': lookback, 'price_band': band,
+        'ma_period': ma_period, 'position_caps': caps, 'params': params,
+    })
+    return out
+
+
+def _regime7_series(index_code: str, params) -> Tuple[List[str], Dict]:
+    """全历史回放七态（按表指纹 + 参数指纹缓存）"""
+    from utils.regime7_state import build_series
+    fp = (params.adx_threshold, params.di_deadband, params.di_confirm_days,
+          params.state_confirm_days, params.price_lookback, params.price_band,
+          params.ma_period, params.bottom_adx_threshold, params.bottom_ma_band,
+          params.bottom_rebound_pct, params.bottom_low_max_age,
+          tuple(sorted(params.position_caps)))
+    key = (str(index_code), fp)
+    sig = _signature(str(index_code))
+    hit = _REGIME7_SERIES_CACHE.get(key)
+    if hit and hit.get('sig') == sig:
+        return hit['dates'], hit['by_date']
+    rows = _load_rows(str(index_code)) or []
+    snaps = build_series(rows, params)
+    by_date: Dict[str, object] = {}
+    for sn in snaps:
+        d = _norm_day(getattr(sn, 'date', ''))
+        if len(d) == 8:
+            by_date[d] = sn
+    dates = sorted(by_date)
+    _REGIME7_SERIES_CACHE[key] = {'sig': sig, 'dates': dates, 'by_date': by_date}
+    return dates, by_date
+
+
+def _pick_regime7_state(index_code: str, signal_date, use_signal_day: bool,
+                        params) -> Tuple[object, str, str]:
+    """按信号日取七态快照（T-1 / T 口径与旧 _index_of 完全一致）"""
+    dates, by_date = _regime7_series(index_code, params)
+    sd = _norm_day(signal_date)
+    if len(sd) != 8:
+        return None, '', f'无有效信号日期（signal_date={signal_date!r}）'
+    i = bisect.bisect_left(dates, sd)
+    if use_signal_day and i < len(dates) and dates[i] == sd:
+        j = i
+    else:
+        j = i - 1
+    if j < 0 or not dates:
+        return None, '', f'信号日 {sd} 前无可用 market_index_adx 数据'
+    d = dates[j]
+    return by_date.get(d), d, ''
+
+
+def _index_regime7_position_cap(signal_date, config: Optional[Dict] = None,
+                                index_code: Optional[str] = None) -> Dict:
+    """七态仓位上限（唯一实现；返回兼容字段 + 七态字段）"""
+    from utils.regime7_state import describe_state
+    r = resolve_regime7_rules(config)
+    params = r['params']
+    code = str(index_code or resolve_index_adx_code(config))
+    use_today = resolve_cap_use_signal_day(config)
+    sd = _norm_day(signal_date)
+    out = {
+        'cap': 0.0, 'rule': '', 'rule_id': 'other', 'mode': 'regime7',
+        'state': '', 'direction': '', 'phase': '',
+        'position_cap': 0.0, 'allow_buy': False, 'allow_add': False,
+        'force_clear': False,
+        'adx': None, 'dir': '', 'adx_dir': '', 'band': '', 'state_date': '',
+        'signal_date': sd, 'index_code': code, 'error': '',
+        'use_signal_day': bool(use_today), 'dir_index': '', 'dir_ok': False,
+        'v22_tier': '', 'ma_period': int(r['ma_period']),
+        'close': None, 'ma': None, 'ma20': None, 'high20': None, 'low20': None,
+        'di_diff': None, 'di_ok': False, 'price_ok': False, 'ma20_ok': False,
+        'dir_bull': False, 'state_start_date': '', 'confirm_days': 0,
+        'candidate': '', 'basis': '',
+        'adx_threshold': r['adx_threshold'], 'di_deadband': r['di_deadband'],
+        'di_confirm_days': r['di_confirm_days'],
+        'state_confirm_days': r['state_confirm_days'],
+        'price_lookback': r['price_lookback'], 'price_band': r['price_band'],
+    }
+    if len(sd) != 8:
+        out['rule'] = '无有效信号日期 ⇒ 保守拒绝 ✓'
+        out['error'] = 'invalid signal_date'
+        return out
+    try:
+        snap, state_date, err = _pick_regime7_state(code, sd, use_today, params)
+    except Exception as e:
+        logger.warning(f'[七态] 全历史回放失败 ✗: {e}', exc_info=True)
+        out['rule'] = f'七态回放异常 ⇒ 保守拒绝 ✓: {e}'
+        out['error'] = f'{type(e).__name__}: {e}'
+        return out
+    if snap is None:
+        out['rule'] = f'{err} ⇒ 保守拒绝 ✓'
+        out['error'] = err or 'no_state_data'
+        return out
+    cap = float(snap.position_cap)
+    out.update({
+        'cap': cap, 'position_cap': cap,
+        'state': str(snap.state), 'direction': str(snap.direction),
+        'phase': str(snap.phase),
+        'allow_buy': bool(snap.allow_buy), 'allow_add': bool(snap.allow_add),
+        'force_clear': bool(snap.force_clear),
+        'adx': snap.adx, 'dir': str(snap.adx_dir), 'adx_dir': str(snap.adx_dir),
+        'state_date': state_date, 'rule': describe_state(snap),
+        'rule_id': ('high' if cap >= 0.999 else ('low' if cap > 0.0 else 'other')),
+        'v22_tier': str(snap.state), 'dir_ok': bool(snap.allow_buy),
+        'close': snap.close, 'ma': snap.ma20, 'ma20': snap.ma20,
+        'high20': snap.high20, 'low20': snap.low20,
+        'di_diff': snap.di_diff, 'di_ok': bool(snap.di_ok),
+        'price_ok': bool(snap.price_ok), 'ma20_ok': bool(snap.ma20_ok),
+        'dir_bull': bool(snap.di_diff is not None and snap.di_diff > 0),
+        'state_start_date': str(snap.state_start_date),
+        'confirm_days': int(snap.confirm_days),
+        'candidate': str(snap.candidate), 'basis': str(snap.basis),
+    })
+    return out
+
+
+def regime7_daily_decision(signal_date, current_ratio=1.0,
+                           config: Optional[Dict] = None,
+                           index_code: Optional[str] = None) -> Dict:
+    """**日级**七态决策（回测/实盘每日处理卖出/买入前调用一次）"""
+    cap = index_position_cap(signal_date, config, index_code=index_code)
+    enabled = is_index_position_cap_enabled(config)
+    try:
+        ratio = float(current_ratio)
+        if ratio != ratio:
+            ratio = None
+    except (TypeError, ValueError):
+        ratio = None
+    state = str(cap.get('state') or '')
+    error = str(cap.get('error') or '')
+    cap_val = float(cap.get('cap') or 0.0)
+    if enabled:
+        allow_buy = bool(cap.get('allow_buy')) and not error
+        allow_add = bool(cap.get('allow_add')) and not error
+        force_clear = bool(cap.get('force_clear')) and not error
+        allow_new = bool(allow_buy and ratio is not None and ratio < cap_val)
+        allow_add_today = allow_add
+    else:
+        allow_buy = bool(cap.get('allow_buy'))
+        allow_add = bool(cap.get('allow_add'))
+        force_clear = False
+        allow_new = True
+        allow_add_today = True
+    if not enabled:
+        reason = '仓位上限未启用 ⇒ 跳过七态闸门 ✓'
+    elif error:
+        reason = f'{error} ⇒ 保守拒绝开新仓/加仓 ✓'
+    elif force_clear:
+        reason = f'七态={state} ⇒ 强制清仓当日禁止买入/加仓 ✓'
+    elif ratio is None:
+        reason = '持仓比例不可得 ⇒ 保守禁止开新仓 ✓（加仓按状态许可 ✓）'
+    else:
+        reason = (f'七态={state} 上限={cap_val:.0%} 当前持仓={ratio:.2%} '
+                  f'允许开新仓={allow_new} 允许加仓={allow_add_today}')
+    out = dict(cap)
+    out.update({
+        'enabled': enabled, 'current_ratio': ratio, 'ratio_ok': ratio is not None,
+        'allow_new_position_today': allow_new, 'allow_add_today': allow_add_today,
+        'allow_buy': allow_buy, 'allow_add': allow_add, 'force_clear': force_clear,
+        'daily_reason': reason,
+    })
+    return out
+
+
+def format_daily_decision_result(trade_date, day: Optional[Dict]) -> str:
+    """**日级七态决策**一行日志（每天只打一次，回测/实盘/对账同格式）
+
+    字段：日期 / 信号日 / 七态 / 方向 / 阶段 / 仓位上限 / 当前持仓 /
+    允许开新仓 / 允许加仓 / 强制清仓 / 状态起始 ｜ 判定过程（`basis`）。
+    ⚠️ 不再拼 `describe_state` 全文 ✗✓：其中日期/状态/方向/阶段/ADX/DI差/价格确认/
+      MA20/上限/买卖许可与本行前段重复，只保留判定过程 `basis`（方向连N日、阈值、
+      候选与切换说明等）⇒ 一行无冗余 ✓。
+    """
+    d = day or {}
+
+    def _f(v, spec: str) -> str:
+        try:
+            return format(float(v), spec)
+        except (TypeError, ValueError):
+            return '-'
+
+    def _yn(v) -> str:
+        return '是' if v else '否'
+
+    cap = _f(d.get('position_cap', d.get('cap')), '.0%')
+    basis = (d.get('basis') or d.get('daily_reason') or d.get('rule') or '-')
+    return (f"[七态·日级决策] 日期={trade_date} 信号日={d.get('state_date') or '-'} "
+            f"七态={d.get('state') or '-'} 方向={d.get('direction') or '-'} "
+            f"阶段={d.get('phase') or '-'} 仓位上限={cap} "
+            f"当前持仓={_f(d.get('current_ratio'), '.2%')} "
+            f"允许开新仓={_yn(d.get('allow_new_position_today'))} "
+            f"允许加仓={_yn(d.get('allow_add_today'))} "
+            f"强制清仓={_yn(d.get('force_clear'))} "
+            f"状态起始={d.get('state_start_date') or '-'} ｜ 判定过程: {basis}")
+
+
+def regime7_force_clear_signal(signal_date, config: Optional[Dict] = None,
+                               index_code: Optional[str] = None) -> Dict:
+    """**当日是否触发七态强制清仓**（`force_clear` 且已启用且无取数错误）
+
+    复用 `regime7_daily_decision` / `index_position_cap` 同一缓存与判定（单一真源）。
+    返回：`{'force_clear': bool, 'state': str, 'rule': str, 'enabled': bool, 'error': str}`
+    """
+    try:
+        d = regime7_daily_decision(signal_date, 0.0, config, index_code=index_code)
+        return {
+            'force_clear': bool(d.get('force_clear')) and bool(d.get('enabled', True)),
+            'state': str(d.get('state') or ''),
+            'rule': str(d.get('rule') or ''),
+            'enabled': bool(d.get('enabled', True)),
+            'error': str(d.get('error') or ''),
+        }
+    except Exception as e:
+        logger.debug(f'[七态] 强制清仓信号判定异常({e}) ⇒ 不触发（保守 ✓）')
+        return {'force_clear': False, 'state': '', 'rule': '', 'enabled': False,
+                'error': str(e)}
+
+
+def daily_decision_gate(day_decision: Optional[Dict], current_ratio,
+                        is_add: bool = False) -> Dict:
+    """基于**当日已判定一次**的 `regime7_daily_decision` 做闸门判定（绝不再判七态）
+
+    口径（设计说明书 §4.7）：
+      · 首仓（`is_add=False`）：`allow_buy=True` 且 `current_ratio < position_cap`；
+      · 加仓（`is_add=True`）：仅看当日 `allow_add_today`（★2026-12-17：仅震荡/明确·多三态
+        允许，任一明确·空态禁止，且**不受仓位上限控制**）；
+      · 强制清仓日：禁止开新仓与加仓；
+      · 未启用 ⇒ 跳过放行；决策缺失/异常 ⇒ 保守拒绝。
+    返回字段与 `format_index_position_cap_result` 兼容。
+    """
+    out = {
+        'passed': True, 'skipped': True, 'reason': '', 'cap': None, 'ratio': None,
+        'rule': '', 'state': '', 'state_date': '', 'allow_buy': True,
+        'allow_add': True, 'allow_new_position_today': True, 'allow_add_today': True,
+        'force_clear': False, 'error': '',
+    }
+    if not day_decision:
+        out.update({'passed': False, 'skipped': False, 'cap': 0.0,
+                    'reason': '当日七态决策缺失 ⇒ 保守拒绝 ✓'})
+        return out
+    if not day_decision.get('enabled', True):
+        out['reason'] = str(day_decision.get('daily_reason')
+                            or '仓位上限未启用 ⇒ 跳过七态闸门 ✓')
+        return out
+    try:
+        ratio = float(current_ratio)
+        if ratio != ratio:
+            ratio = None
+    except (TypeError, ValueError):
+        ratio = None
+    raw_cap = day_decision.get('position_cap')
+    if raw_cap is None:
+        raw_cap = day_decision.get('cap')
+    try:
+        cap_val = float(raw_cap or 0.0)
+    except (TypeError, ValueError):
+        cap_val = 0.0
+    allow_buy = bool(day_decision.get('allow_buy'))
+    allow_add_today = bool(day_decision.get('allow_add_today',
+                                            day_decision.get('allow_add')))
+    force_clear = bool(day_decision.get('force_clear'))
+    state = str(day_decision.get('state') or '')
+    out.update({
+        'skipped': False, 'cap': cap_val, 'position_cap': cap_val,
+        'rule': str(day_decision.get('rule') or ''), 'ratio': ratio,
+        'state': state, 'state_date': str(day_decision.get('state_date') or ''),
+        'allow_buy': allow_buy, 'allow_add': allow_add_today,
+        'force_clear': force_clear,
+        'error': str(day_decision.get('error') or ''),
+    })
+    if out['error']:
+        out.update({'passed': False, 'allow_new_position_today': False,
+                    'allow_add_today': False,
+                    'reason': f"七态取数异常（{out['error']}）⇒ 保守拒绝 ✓"})
+        return out
+    if force_clear:
+        out.update({'passed': False, 'allow_new_position_today': False,
+                    'allow_add_today': False,
+                    'reason': f"七态={state} ⇒ 强制清仓当日禁止"
+                              f"{'加仓' if is_add else '开新仓'} ✓；{out['rule']}"})
+        return out
+    if is_add:
+        out.update({'passed': allow_add_today, 'allow_add_today': allow_add_today,
+                    'allow_new_position_today': False})
+        out['reason'] = (
+            f"七态={state} ⇒ 允许加仓 ✓（不受仓位上限控制 ✓）" if allow_add_today
+            else f"七态={state} ⇒ 禁止加仓 ✗；{out['rule']}")
+        return out
+    ok = bool(allow_buy and ratio is not None and cap_val > 0.0 and ratio < cap_val)
+    out['passed'] = ok
+    out['allow_new_position_today'] = ok
+    if not allow_buy:
+        out['reason'] = f"七态={state} ⇒ 不允许开新仓 ✗；{out['rule']}"
+    elif ratio is None:
+        out['reason'] = f"持仓比例不可得 ✗ ⇒ 保守拒绝开新仓 ✓；七态={state}"
+    elif cap_val <= 0.0:
+        out['reason'] = f"仓位上限 {cap_val:.0%} ✗ ⇒ 不允许开新仓 ✓；七态={state}"
+    elif ratio >= cap_val:
+        out['reason'] = (f"持仓 {ratio:.2%} ≥ 仓位上限 {cap_val:.0%} ✗ ⇒ 停止开新仓 ✓"
+                         f"（加仓不受限 ✓）；七态={state}")
+    else:
+        out['reason'] = (f"七态={state} ✓ 持仓 {ratio:.2%} < 上限 {cap_val:.0%} ✓ "
+                         f"⇒ 允许开新仓 ✓")
+    return out
+
+
+def zero_cap_buy_mode(day_decision: Optional[Dict],
+                      current_ratio=None) -> Dict:
+    """★★【2026-12-17 用户要求 ✓】买入阶段「仅处理加仓」快速判据（回测/实盘唯一判据）
+
+    用户口径 ✓：
+      · 某日仓位上限为 0 ⇒ 买入时仅考虑是否加仓（非持仓候选直接跳过）；
+      · 当前持仓 > 持仓上限 ⇒ 同样只考虑加仓；
+      · 强制清仓日（`force_clear=True`，即任一明确·空态）⇒ 加仓也跳过。
+
+    返回 ✓：
+        `{'mode': 'normal'|'add_only'|'skip_all',
+           'why': ''|'zero_cap'|'ratio_at_cap'|'force_clear',
+           'cap': float|None, 'ratio': float|None}`
+
+    口径 ✓：
+      · 未启用 / 决策缺失 / 异常 ⇒ `normal`（绝不改变既有行为）；
+      · `force_clear=True` ⇒ `skip_all`（强制清仓日，当日禁止一切买入/加仓）；
+      · `cap <= 0` ⇒ `add_only`（why=`zero_cap`）；
+      · `current_ratio >= cap` ⇒ `add_only`（why=`ratio_at_cap`；
+        与 `daily_decision_gate` 首仓条件 `ratio < cap` 同一口径，`==` 也不可开新仓）；
+      · 其余 ⇒ `normal`。
+    """
+    normal = {'mode': 'normal', 'why': '', 'cap': None, 'ratio': None}
+    try:
+        if not day_decision or not day_decision.get('enabled', True):
+            return normal
+        # 上限取值与 `daily_decision_gate` 同序：position_cap 优先，其次 cap
+        raw_cap = day_decision.get('position_cap')
+        if raw_cap is None:
+            raw_cap = day_decision.get('cap')
+        try:
+            cap = float(raw_cap or 0.0)
+        except (TypeError, ValueError):
+            cap = 0.0
+        try:
+            ratio = float(current_ratio) if current_ratio is not None else None
+            if ratio is not None and ratio != ratio:      # NaN ⇒ 视为不可得
+                ratio = None
+        except (TypeError, ValueError):
+            ratio = None
+        out = {'mode': 'normal', 'why': '', 'cap': cap, 'ratio': ratio}
+        # ① 强制清仓日（任一明确·空态）⇒ 连加仓也跳过
+        if bool(day_decision.get('force_clear')):
+            out.update({'mode': 'skip_all', 'why': 'force_clear'})
+            return out
+        # ② 仓位上限为 0 ⇒ 仅处理加仓
+        if cap <= 0.0:
+            out.update({'mode': 'add_only', 'why': 'zero_cap'})
+            return out
+        # ③ 当前持仓达到/超过上限 ⇒ 仅处理加仓
+        if ratio is not None and ratio >= cap:
+            out.update({'mode': 'add_only', 'why': 'ratio_at_cap'})
+            return out
+        return out
+    except Exception:
+        return normal
+
+
+def _candidate_stock_code(candidate) -> str:
+    """从候选项提取股票代码（兼容 `{'stock': {...}}` 与扁平结构，供拆分工具使用）"""
+    try:
+        item = (candidate.get('stock', candidate)
+                if isinstance(candidate, dict) else candidate)
+        if isinstance(item, dict):
+            return str(item.get('stock_code') or '')
+    except Exception:
+        pass
+    return ''
+
+
+def split_add_only_candidates(candidates, holding_codes) -> Dict:
+    """★★【2026-12-17 用户要求 ✓】把候选池拆分为「需评估加仓」与「直接跳过」两组
+
+    用途 ✓：仓位上限 0 / 持仓达到或超过上限时，买入循环**只遍历持仓候选**
+    （不再逐票处理非持仓候选 ⇒ 提升性能；非持仓候选保留回池中 ✓）。
+    保持原顺序 ✓，返回 `{'add': [...], 'skip': [...]}`。
+    """
+    add, skip = [], []
+    try:
+        hold = {str(c) for c in (holding_codes or set())}
+    except Exception:
+        hold = set()
+    for c in (candidates or []):
+        if _candidate_stock_code(c) in hold:
+            add.append(c)
+        else:
+            skip.append(c)
+    return {'add': add, 'skip': skip}
+
+
 def resolve_cap_use_signal_day(config: Optional[Dict] = None) -> bool:
     """★★【2026-10-07 用户口径 ✓】**大盘档位用「信号日当天收盘」还是"前一根"** ✗→✓ ★★
 
@@ -1732,79 +2218,91 @@ def index_position_cap(signal_date, config: Optional[Dict] = None,
                        rules: Optional[Dict] = None,
                        allow_bull: Optional[bool] = None,
                        require_up_days: int = 0) -> Dict:
-    """**当日仓位上限** ✓ —— ★【2026-11-12 用户要求 ✓】**只剩 v2.2 一套规则** ✗→✓
+    """**当日仓位上限** —— 2026-12-15 七态判定（替换旧 v2.2/legacy 口径）
 
-    用户原话 ✓："去除其他内容，只需要保留 v2.2 版本" ✓
-    ⇒ 旧「规则1（ADX>25 连续 N 天 + 门槛日抬升 + ret60/MA10）／规则2（ADX<18 + 收盘>MA20）」
-      **已整体删除** ✗✓（含兜底比例、+DI 多头、ret60 反向通道等 ✓）。
+    判定唯一实现：`utils/regime7_state.py`（全A `000985.CSI` 或配置指数）。
+    返回七态字段（`state/direction/phase/position_cap/allow_buy/allow_add/force_clear/...`）
+    并保留旧消费方兼容字段（`cap/rule/rule_id/adx/dir/state_date/dir_bull/...`）。
 
-    判定 ✓（细节见 `_index_position_cap_v22` ✓）：
-      · 方向：`ADX.dir` 与 `指数收盘.dir` 均取自**同一个 two_day 状态机** ✓；
-      · 分档：r1~r5 逐档可配（ADX 区间 / 方向 / 均线条件 / 仓位 ✓），按 **r1→r5** 求值 ✓；
-      · 都不满足 ⇒ **其他档**（默认 0% ⇒ 不允许开新仓 ✓）。
-
-    ⚠️ 形参 `rules` / `allow_bull` / `require_up_days` **仅为兼容旧调用方保留** ✗✓
-      （传入**不再影响判定** ✗ —— 旧口径已不存在 ✓）。
-
-    Returns:
-        `{'cap','rule','rule_id','adx','dir','band','state_date','signal_date',
-          'index_code','error','dir_index','dir_ok','v22_tier','ma_period','close','ma'}` ✓
+    ⚠️ 旧形参 `dir_mode/rules/allow_bull/require_up_days` 仅为签名兼容保留，不再影响判定。
     """
-    return _index_position_cap_v22(signal_date, config,
-                                   index_code=index_code, dir_mode=dir_mode)
+    return _index_regime7_position_cap(signal_date, config, index_code=index_code)
 
 
 def index_position_cap_gate(signal_date, current_ratio,
                             config: Optional[Dict] = None,
                             stock_code: str = '', **kw) -> Dict:
-    """**开新仓**前的仓位上限闸门 ✓
+    """七态仓位上限闸门（替换原 v2.2 闸门）
 
-    用户口径 ✓："**当持仓 > 仓位上限时，停止开新仓** ✓（**可以加仓** ✓）"。
-
-    ★【2026-11-12 用户要求 ✓】**板块回退已整体删除** ✗✓（本闸门只看全A 仓位上限 ✓）。
-
-    Args:
-        current_ratio: 当日**持仓比例** ✓（0~1 ✓；回测 = `1 − 现金/总资产` ✓，实盘同口径 ✓）
-        stock_code: 个股代码 ✓（⚠️ 2026-11-12 起**不再影响判定** ✗✓ —— 参数保留只为兼容旧调用方 ✓）
-
-    Returns:
-        `{'passed','skipped','reason','cap','rule','ratio','adx','dir'}` ✓
-
-    ⚠️ 比较用 **`≥`** ✗✓（**不是** `>` ✗ —— 见 `DEFAULT_CAP_OTHER_RATIO` 注释 ✓：
-      上限 `0%` 时若用 `>` ⇒ **空仓反而能开仓** ✗，与"其他情况不允许开仓"✗ 矛盾 ✓）。
-      ⇒ **上限 0% ⇒ 一律不开新仓** ✓（含空仓 ✓）。
-    ⚠️ **只用于开新仓** ✗✓（**加仓不得**调用本函数 ✗）。
+    2026-12-15 用户口径（★2026-12-17 更新：明确·空三态禁用）：
+      · 开新仓：七态 allow_buy 且 当前持仓 < 仓位上限；
+      · 加仓（`is_add=True`）：仅震荡/明确·多三态允许（任一明确·空态禁止），且**不受仓位上限控制**；
+      · 缺数据/未启用/上限 0% ⇒ 保守拒绝；
+      · 逐日交易链路口径已于 MVP4 改为日级决策 `regime7_daily_decision`，
+        本函数保留给兼容调用方与单测。
     """
+    is_add = bool(kw.pop('is_add', False))
     out = {'passed': True, 'skipped': True, 'reason': '', 'cap': None,
-           'rule': '', 'ratio': None, 'adx': None, 'dir': ''}
+           'rule': '', 'ratio': None, 'adx': None, 'dir': '', 'state': '',
+           'state_date': '', 'allow_buy': True, 'allow_add': True,
+           'allow_new_position_today': True, 'allow_add_today': True,
+           'force_clear': False, 'error': ''}
     if not is_index_position_cap_enabled(config):
         out['reason'] = '未启用 ✓'
         return out
     cap = index_position_cap(signal_date, config, **kw)
     try:
         ratio = float(current_ratio)
+        if ratio != ratio:
+            ratio = None
     except (TypeError, ValueError):
         ratio = None
-    out.update({'skipped': False, 'cap': cap['cap'], 'rule': cap['rule'],
-                'ratio': ratio, 'adx': cap['adx'], 'dir': cap['dir']})
-    if cap['cap'] <= 0.0:                         # ★ 上限 0% ⇒ **不允许开仓** ✓（**空仓也不许** ✓）
+    cap_val = float(cap.get('cap') or 0.0)
+    out.update({
+        'skipped': False, 'cap': cap_val, 'position_cap': cap_val,
+        'rule': cap.get('rule') or '', 'ratio': ratio,
+        'adx': cap.get('adx'), 'dir': cap.get('dir') or '',
+        'state': cap.get('state') or '', 'state_date': cap.get('state_date') or '',
+        'allow_buy': bool(cap.get('allow_buy')),
+        'allow_add': bool(cap.get('allow_add')),
+        'allow_new_position_today': False, 'allow_add_today': False,
+        'force_clear': bool(cap.get('force_clear')),
+        'error': str(cap.get('error') or ''),
+    })
+    if out['error']:
         out['passed'] = False
-        # ⚠️ 数据不可用（`cap['error']` ✓）也走这里 ✓ —— 用户口径"**其他情况 ⇒ 不允许开仓**" ✓
-        #    已把"缺数据"✗ 包含在内 ✓（`index_position_cap` 给了兜底 0% ✓）⇒ **保守拒绝** ✓；
-        #    这与"大盘闸门缺数据 ⇒ 保守拒绝"**同一取向** ✓（两处不会互相矛盾 ✓）。
-        out['reason'] = (f'仓位上限 {cap["cap"]:.0%} ✗ ⇒ **不允许开新仓** ✓'
-                         f'（**可以加仓** ✓）；{cap["rule"]}')
+        out['reason'] = f"{out['error']} ⇒ 保守拒绝 ✓"
         return out
-    if cap['error']:                              # 兜底被配成 > 0 ✓ 且有取数异常 ⇒ 提示但不拦 ✗
-        out['reason'] = cap['error']
+    if is_add:
+        out['passed'] = bool(out['allow_add'])
+        out['allow_add_today'] = bool(out['allow_add'])
+        out['reason'] = (
+            f"七态={out['state']} ⇒ 允许加仓 ✓（不受仓位上限控制 ✓）" if out['passed']
+            else f"七态={out['state']} ⇒ 禁止加仓 ✗（强制清仓日）")
+        return out
+    allow_new = bool(out['allow_buy'] and ratio is not None and ratio < cap_val)
+    out['allow_new_position_today'] = allow_new
+    if not out['allow_buy']:
+        out['passed'] = False
+        out['reason'] = f"七态={out['state']} ⇒ 不允许开新仓 ✗；{out['rule']}"
         return out
     if ratio is None:
-        out['reason'] = '持仓比例不可得 ✗ ⇒ 用兜底上限 ✓（**不因它拦买** ✗）'
-        return out
-    if ratio >= cap['cap']:                       # ★ `≥` ✓（上限 0% 已在上面拦住 ✓）
         out['passed'] = False
-        out['reason'] = (f'持仓 {ratio:.2%} ≥ 仓位上限 {cap["cap"]:.0%} ✗ ⇒ '
-                         f'**停止开新仓** ✓（**可以加仓** ✓）；{cap["rule"]}')
+        out['reason'] = '持仓比例不可得 ✗ ⇒ 保守拒绝开新仓 ✓'
+        return out
+    if cap_val <= 0.0:
+        out['passed'] = False
+        out['reason'] = (f"仓位上限 {cap_val:.0%} ✗ ⇒ 不允许开新仓 ✓；"
+                         f"七态={out['state']}；{out['rule']}")
+        return out
+    if ratio >= cap_val:
+        out['passed'] = False
+        out['reason'] = (f"持仓 {ratio:.2%} ≥ 仓位上限 {cap_val:.0%} ✗ ⇒ 停止开新仓 ✓"
+                         f"（加仓不受限 ✓）；七态={out['state']}；{out['rule']}")
+        return out
+    out['passed'] = True
+    out['reason'] = (f"七态={out['state']} ✓ 持仓 {ratio:.2%} < 上限 {cap_val:.0%} ✓ "
+                     f"⇒ 允许开新仓 ✓")
     return out
 
 
@@ -1872,11 +2370,31 @@ def _describe_cap_params_v22(config: Optional[Dict] = None) -> str:
             + ' | 持仓 ≥ 上限 ⇒ **停开新仓** ✓（加仓不受限 ✓）')
 
 
+def _describe_regime7_params(config: Optional[Dict] = None) -> str:
+    """七态参数一行摘要（模式 + 阈值 + 七态仓位上限 + 权限口径）"""
+    from utils.backtest_mode import is_explicit
+    r = resolve_regime7_rules(config)
+    on = is_index_position_cap_enabled(config)
+    cap_bits = []
+    for state, _key, _default in REGIME7_STATE_CAPS:
+        cap_bits.append(f"{state}={r[state]:.0%}")
+    src = '配置' if is_explicit('enable_index_position_cap', config) else '内置/模式预设'
+    return (
+        f"模式=七态判定（替换旧 v2.2） | enable_index_position_cap={on}（{src}） | "
+        f"ADX阈值={r['adx_threshold']:g} DI死区={r['di_deadband']:g} "
+        f"DI确认={r['di_confirm_days']}日 状态确认={r['state_confirm_days']}日 | "
+        f"价格窗口={r['price_lookback']}日 ±{r['price_band']:.1%} MA={r['ma_period']} | "
+        + ' '.join(cap_bits) +
+        " | 开新仓：允许买状态 ∧ 持仓<上限 | 加仓：仅震荡/明确·多三态允许且不受上限 | "
+        "强制清仓：任一明确·空态（萌芽/趋势加强/趋势减弱；停牌/跌停豁免，仅状态持续时重试）"
+    )
+
+
 def describe_index_position_cap_params(config: Optional[Dict] = None) -> str:
-    """**仓位上限参数一行摘要** ✓（**只有 v2.2** ✓；打真生效值 + 来源 ✓）"""
+    """**仓位上限参数一行摘要**（七态判定；打真生效值 + 来源）"""
     try:
-        return _describe_cap_params_v22(config)
-    except Exception as e:                   # 纯日志 ✓ ⇒ 绝不抛 ✗
+        return _describe_regime7_params(config)
+    except Exception as e:                   # 纯日志 ⇒ 绝不抛
         return f'（仓位上限参数读取失败 ✗({e})）'
 
 

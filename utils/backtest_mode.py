@@ -55,36 +55,17 @@ MODE_ALIASES = {
 PRESETS: Dict[str, Dict] = {
     MODE_LEGACY: {
         'enable_stock_adx_filter': False,      # 个股 ADX 闸门 ✗
-        'pool_entry_mode': 'scored',           # 入池：否决 + 评分门槛 ✓（原口径 ✓）
+        # ★【2026-12-16 用户要求 ✓】**默认直接入池**：策略选出直接入池（免评分/免一票否决）
+        'pool_entry_mode': 'direct',
         'enable_add_open_rise_check': False,   # 加仓开盘限幅 ✗（原行为：加仓不过滤 ✓）
     },
     MODE_ADX: {
         'enable_stock_adx_filter': True,       # 个股 ADX 闸门 ✓（首仓 + 加仓 ✓）
-        'pool_entry_mode': 'veto_only',        # **免评分** ✓（只排除一票否决 ✓）
-        'enable_add_open_rise_check': True,    # 加仓也做「开盘涨跌幅 ±4%」（**双向** ✓，2026-10-08）
-        # ★【2026-09-28 用户口径 ✓】**当日仓位上限** ✓（**只约束"开新仓"** ✗加仓）
-        #   ⚠️ 用户 2026-09-28 ✓：原「大盘 ADX 硬闸门」**整体取消** ✗
-        #     （"这个规则取消，**由仓位上限总控**" ✓）⇒ 本预设**不再有**
-        #     `enable_index_adx_filter` ✓（键已一并删除 ✗ —— 不留半开档 ✗，
-        #      避免又出现"两套口径相冲"✗）
-        #   规则 ✓：大盘 `ADX>25` **连续 ≥2 天** ∧ ★**方向 = `dir上升` 或 `多头`（`+DI>−DI`）**
-        #     ⇒ 100% ✓（★【2026-10-08 用户口径 ✓（澄清后）】"**不是逐日递增** ✓，是**当天是
-        #     第二天 >25 时要求递增** ✓，**后面还是 adx>25 且 dir 上升**" ✓ ⇒ **门槛日须抬升** ✓、
-        #     之后只看 `>25 ∧ 方向` ✓；**只有规则1** 有该要求 ✓，且规则1 **不判均线** ✓；
-        #     ★【2026-10-09 ✓（REQ-2026-011）】**方向条件放宽** ✗→✓："3、dir上升或多头" ✓ ＋
-        #     "确定就是数据库中的 `trend_direction`（`+DI > −DI`）" ✓ ⇒ 默认
-        #     `index_cap_high_allow_bull=true` ✓（置 `false` ⇒ **只认 `dir上升`** ✓，A/B 用 ✓）；
-        #     ⚠️ **只放宽规则1** ✗✓：规则2 / 兜底 / **兜底⇒板块回退** 一律不动 ✓）；
-        #     `ADX<18` ∧ `dir上升` ⇒ 50% ✓；
-        #   **持仓 > 上限 ⇒ 停止开新仓** ✓（**加仓不受限** ✓）；
-        #   ⚠️ 阈值/比例**全部可配** ✓（`index_cap_high_adx` / `index_cap_low_adx` /
-        #     `index_cap_high_ratio` / `index_cap_low_ratio` / `index_cap_other_ratio` ✓）
+        # ★【2026-12-16 用户要求 ✓】默认同为直接入池（仍可用显式单键覆盖为 scored/veto_only）
+        'pool_entry_mode': 'direct',
+        'enable_add_open_rise_check': True,    # 加仓也做「开盘涨跌幅 ±4%」（双向，2026-10-08）
+        # ★【2026-12-15 七态】当日仓位上限按七态判定（参数 regime7_* 走默认值）
         'enable_index_position_cap': True,
-        # ★【2026-09-28 用户口径 ✓】个股入场**区间口径** ✓（**显式写进预设** ⇒ 自证 ✓）
-        #   `21 < ADX(T-1) < 30` ✓（开区间 ✓）∧ `dir=上升` ✓；
-        #   ⚠️ **上限只约束「新买入（首仓）」** ✗✓ —— **加仓不校验上限** ✓（下界仍生效 ✓）。
-        'adx_entry_mode': 'range',
-        'adx_entry_range': [21, 30],
     },
 }
 

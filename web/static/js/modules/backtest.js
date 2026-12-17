@@ -373,17 +373,8 @@ async function saveBacktestParams() {
             const _n1 = _t1 === '' ? NaN : Number(_t1);
             params.trailing_adx_k_wide = Number.isFinite(_n1) ? _n1 : null;
         }
-        // ★★【2026-10-12 用户要求 ✓】旧「缓冲带下沿（ADX）」键 `trailing_adx_wide_exit_adx`
-        //   **已整体删除** ✗（用户："**不需要 adx<20 的缓冲**…" ✓）⇒ 换成本「保持方向口径」✓。
-        const _tsHoldBull = document.getElementById('params-trailing-adx-wide-hold-bull');
-        if (_tsHoldBull) {
-            const _t2 = (_tsHoldBull.value === null || _tsHoldBull.value === undefined)
-                ? '' : String(_tsHoldBull.value).trim();
-            // ★ **三态** ✓：留空 ⇒ null（后端还原为注释 ⇒ 走默认 `true` ✓）；
-            //   `'true'`/`'false'` ⇒ **原样布尔** ✓（**绝不**把空值写成 `false` ✗ —— 那会把
-            //   "未配置"这个语义抹掉 ✗，与上面 `trailing_mode` 同一条纪律 ✓）。
-            params.trailing_adx_wide_hold_bull = _t2 === '' ? null : (_t2 === 'true');
-        }
+        // ★★【2026-12-16 用户要求 ✓】放宽档已与大盘七态结合（固定判据：明确·多·趋势加强）
+        //   ⇒ 旧键 `trailing_adx_wide_hold_bull` 整体删除，无控件可读 ✓。
 
         // ★★【2026-10-10 用户要求 ✓】**加仓标的止损（3 键）：保存侧接线已移除** ✗ ★★
         //   用户原话 ✓："**前端去除加仓标的止损的相关设置，默认为否，不启用**" ✓
@@ -456,75 +447,30 @@ async function saveBacktestParams() {
                 return el ? !!el.checked : undefined;
             };
             params.enable_stock_adx_filter = _bool('params-enable-stock-adx-filter');
+            // ★ 方向口径（兼容保留；七态判定固定复用两日同向）
             params.adx_dir_mode = _blank('params-adx-dir-mode');
-            // ★★【2026-09-30 用户要求 ✓】个股放行新增「`close(T-1) > MA20`」✗→✓
-            //   ⚠️ **只约束首仓** ✗✓（加仓不判 ✓ —— 加仓只看 `dir=上升` ✓）
-            //   留空 ⇒ **null** ⇒ 后端把该键**还原为注释** ✓ = 走默认（开启 ✓ / MA20 ✓）
-            params.adx_entry_require_above_ma = _bool('params-adx-entry-require-above-ma');
-            params.adx_entry_ma_period = _num('params-adx-entry-ma-period');
-            // ★★【2026-10-04 用户要求 ✓】**加仓也判** `close(T-1) > MA20`（用户答"需要" ✓）
-            //   ⚠️ **独立开关** ✗✓（与首仓分开 ⇒ 可各自 A/B、各自回退 ✓）；
-            //     关掉 ⇒ 加仓回到 2026-09-29 口径（只看 `dir=上升` ✓）
-            params.adx_add_require_above_ma = _bool('params-adx-add-require-above-ma');
-            const _lo = _num('params-adx-range-lo');
-            const _hi = _num('params-adx-range-hi');
-            const _lo2 = _num('params-adx-range2-lo');
-            const _hi2 = _num('params-adx-range2-hi');
-            // ★【2026-09-29 用户要求 ✓】**两段并集** ✓（口径：`ADX<18 ∪ 23<ADX<42` ✓）
-            //   ⚠️ 每段**两个都填**才算该段有效 ✓（只填一个 ⇒ **忽略该段** ✓，避免半套区间 ✗）；
-            //   ⚠️ 两段都空 ⇒ 发 **null** ✓（后端还原为注释 ✓ = 走默认单段 ✓，**旧行为完整保留** ✓）；
-            //   ⚠️ 保存格式：**扁平偶数个** ✓（`[0,18,23,42]` ✓ = 两两成段 ✓，后端按此解析 ✓）。
-            const _rng = [];
-            if (_lo !== null && _hi !== null) _rng.push(_lo, _hi);
-            if (_lo2 !== null && _hi2 !== null) _rng.push(_lo2, _hi2);
-            params.adx_entry_range = _rng.length ? _rng : null;
+            // ★★【2026-12-15 七态】原个股入场区间 / 档位 / MA20 参数已废弃移除，
+            //   改与大盘共用下方 regime7_* 七态参数与交易权限表（不再发送旧键）。
             params.index_adx_code = _blank('params-index-adx-code');
             params.index_adx_dir_mode = _blank('params-index-adx-dir-mode');
             params.enable_index_position_cap = _bool('params-enable-index-position-cap');
-            // ★★【2026-10-08 用户要求 ✓】规则1 的「**ADX>25 连续 ≥N 天**」门槛 ✓
-            //   留空 ⇒ null ⇒ 后端把该键**还原为注释** ✓ = 走代码默认（**2 天** ✓）
-            //   ⚠️ **只作用于规则1** ✗✓（规则2 不受影响 ✓）；填 1 = 旧行为 ✓（A/B 用 ✓）
-            // ★【2026-10-08 ✓】规则1 的"连续 ≥N 天且**逐日递增**"门槛 ✓
-            //   ⚠️ 规则1 的「收盘 > MA20」**已按用户要求删除** ✗✓（存/回填/控件一并清掉 ✓，
-            //     不留僵尸键 ✗；规则2 的同名开关在下方，原样保留 ✓）
-            // ★★【2026-10-13 用户要求 ✓】**规则2 的同名门槛** ✗→✓（镜像规则1 ✓）
-            //   用户原话 ✓："**规则2入场也采用类似规则1，增加门槛日限制。**" ✓
-            //   留空 ⇒ **null** ⇒ 后端把该键还原为注释 ✓ = 走代码默认（**2** ✓）；
-            //   填 1 = 旧行为 ✓（A/B 用 ✓）
-            // ★★【2026-10-09 用户要求 ✓（REQ-2026-011）】规则1 的**方向条件**（`dir 上升 或 多头` ✓）
-            //   留空 ⇒ **null** ⇒ 后端把该键**还原为注释** ✓ = 走代码默认（**开启** ✓）
-            //   ⚠️ `false` 必须原样发 ✗（别用 `||` 兜底 ⇒ 会被当空值吞掉 ✗）
-            // ★★【2026-11-12 用户要求 ✓】**v2.2 每档独立配置** ✗→✓
-            //   每档 5 键（下限 / 上限 / 方向 / 均线 / 仓位）+ 其他档比例 ✓
-            //   ⚠️ 留空 ⇒ null ⇒ 后端还原为注释 ✓ = 走该档默认 ✓；
-            //      ★ **填 0 是有效值**（= 该档不给仓 ✓）—— 不得用 `||` 兜底 ✗。
-            // 规则1/2（恒启用）
-            params.index_cap_high_adx = _num('params-index-cap-high-adx');
-            params.index_cap_high_adx_upper = _num('params-index-cap-high-adx-upper');
-            params.index_cap_high_ratio = _num('params-index-cap-high-ratio');
-            params.index_cap_high_min_days = _num('params-index-cap-high-min-days');
-            params.index_cap_low_adx = _num('params-index-cap-low-adx');
-            params.index_cap_low_ratio = _num('params-index-cap-low-ratio');
-            params.index_cap_low_min_days = _num('params-index-cap-low-min-days');
-            params.index_cap_low_require_above_ma =
-                _bool('params-index-cap-low-require-above-ma');
-            params.index_cap_ret60_floor = _num('params-index-cap-ret60-floor');
-            params.index_cap_ret60_ma_period = _num('params-index-cap-ret60-ma-period');
-            params.index_cap_v22_r5_min = _num('params-index-cap-v22-r5-min');
-            params.index_cap_v22_r5_max = _num('params-index-cap-v22-r5-max');
-            params.index_cap_v22_r5_dir = _blank('params-index-cap-v22-r5-dir');
-            params.index_cap_v22_r5_ma = _blank('params-index-cap-v22-r5-ma');
-            params.index_cap_v22_r5_ratio = _num('params-index-cap-v22-r5-ratio');
-            params.index_cap_v22_r5_pos = _blank('params-index-cap-v22-r5-pos');
-            params.index_cap_v22_other_ratio = _num('params-index-cap-v22-other-ratio');
-            // ★【2026-11-12 用户要求 ✓】三条规则逐条开关（false = 停用 ⇒ 回测 A/B）
-            params.index_cap_rule1_enabled = _chk('params-index-cap-rule1-enabled');
-            params.index_cap_rule2_enabled = _chk('params-index-cap-rule2-enabled');
-            params.index_cap_rule3_enabled = _chk('params-index-cap-rule3-enabled');
-            // ★★【2026-09-30 用户要求 ✓】规则2 **附加条件**（`ADX<18` 时还须**收盘 > MA20** ✓）
-            //   留空 ⇒ **null** ⇒ 后端把该键**还原为注释** ✓ = 走代码默认（**开启** ✓）
-            //   ⚠️ `false` 必须原样发 ✗（别用 `||` 兜底 ⇒ 会被当空值吞掉 ✗）
-            params.index_cap_ma_period = _num('params-index-cap-ma-period');
+            // ★★【2026-12-15 七态】**七态判定与仓位上限参数**（替换旧 v2.2 规则1/2/3）
+            //   留空 ⇒ null ⇒ 后端把该键还原为注释 ✓ = 走代码默认 ✓；
+            //   ⚠️ 填 0 是有效值（= 该态上限 0% ✓）—— 不得用 `||` 兜底 ✗。
+            params.regime7_adx_threshold = _num('params-regime7-adx-threshold');
+            params.regime7_di_deadband = _num('params-regime7-di-deadband');
+            params.regime7_di_confirm_days = _num('params-regime7-di-confirm-days');
+            params.regime7_state_confirm_days = _num('params-regime7-state-confirm-days');
+            params.regime7_price_lookback = _num('params-regime7-price-lookback');
+            params.regime7_price_band = _num('params-regime7-price-band');
+            params.regime7_ma_period = _num('params-regime7-ma-period');
+            params.regime7_cap_range = _num('params-regime7-cap-range');
+            params.regime7_cap_bull_sprout = _num('params-regime7-cap-bull-sprout');
+            params.regime7_cap_bull_strong = _num('params-regime7-cap-bull-strong');
+            params.regime7_cap_bull_weak = _num('params-regime7-cap-bull-weak');
+            params.regime7_cap_bear_sprout = _num('params-regime7-cap-bear-sprout');
+            params.regime7_cap_bear_strong = _num('params-regime7-cap-bear-strong');
+            params.regime7_cap_bear_weak = _num('params-regime7-cap-bear-weak');
             // ★【2026-11-12 用户要求 ✓】**板块回退已整体删除** ✗✓
             //   ⇒ 这里不再发送 `index_cap_board_fallback` / `index_cap_star_code` /
             //     `index_cap_chinext_code` 三个键 ✓（后端白名单也已移除 ✓）。
@@ -687,15 +633,7 @@ async function loadBacktestParams() {
                 _tsKWideEl.value =
                     (typeof _tsV1 === 'number' && Number.isFinite(_tsV1)) ? _tsV1 : '';
             }
-            // ★【2026-10-12 ✓】旧 `params-trailing-adx-wide-exit-adx` 回填块**已删** ✗
-            //   （该键已整体删除 ✓）⇒ 换成「保持方向口径」✓：
-            //   ★ **三态回填** ✓：缺键 / `null` ⇒ 回填**空**（= 未配置 ✓）；
-            //     布尔 ⇒ `'true'` / `'false'` ✓（与保存侧**逐字对偶** ✓）。
-            const _tsHoldBullEl = document.getElementById('params-trailing-adx-wide-hold-bull');
-            if (_tsHoldBullEl) {
-                const _tsV2 = params.trailing_adx_wide_hold_bull;
-                _tsHoldBullEl.value = (typeof _tsV2 === 'boolean') ? String(_tsV2) : '';
-            }
+            // ★【2026-12-16 ✓】旧 `trailing_adx_wide_hold_bull` 回填块已删（键整体删除 ✓）。
 
             // ★★【2026-10-10 用户要求 ✓】**加仓标的止损（3 键）：回填侧接线已移除** ✗ ★★
             //   用户原话 ✓："**前端去除加仓标的止损的相关设置，默认为否，不启用**" ✓
@@ -766,99 +704,29 @@ async function loadBacktestParams() {
                     }
                 };
                 _setBoolSel('params-enable-stock-adx-filter', params.enable_stock_adx_filter);
+                // ★ 方向口径（兼容保留；旧配置值原样回显）
                 _setSel('params-adx-dir-mode', params.adx_dir_mode);
-                // ★【2026-09-30】个股放行 MA 条件回填 ✓（`false` 显式判 ✓ 不用 `||` ✗）
-                _setBoolSel('params-adx-entry-require-above-ma',
-                    params.adx_entry_require_above_ma);
-                // ★【2026-10-04】加仓独立开关回填 ✓（`false` 显式判 ✓ 不用 `||` ✗）
-                _setBoolSel('params-adx-add-require-above-ma',
-                    params.adx_add_require_above_ma);
-                _setNum('params-adx-entry-ma-period', params.adx_entry_ma_period);
-                // ⚠️ 区间键：**四个输入同属一键** ✗✓（容器 id = 键名派生 ✓）
-                //   ★【2026-09-29】兼容**三种**存储形态 ✓：扁平 `[0,18,23,42]` ✓ /
-                //     嵌套 `[[0,18],[23,42]]` ✓ / 单段 `[21,30]` ✓（旧值 ✓）
-                const _rngWrap = document.getElementById('params-adx-entry-range');
-                if (_rngWrap) {
-                    const _arr = Array.isArray(params.adx_entry_range)
-                        ? params.adx_entry_range : [];
-                    const _segs = (typeof _arr[0] === 'object' && _arr[0] !== null)
-                        ? _arr.map((r) => [r[0], r[1]])          // 嵌套 ✓
-                        : (() => {                               // 扁平 ✓（两两成对）
-                            const out = [];
-                            for (let i = 0; i + 1 < _arr.length; i += 2) {
-                                out.push([_arr[i], _arr[i + 1]]);
-                            }
-                            return out;
-                        })();
-                    _setNum('params-adx-range-lo', _segs[0] && _segs[0][0]);
-                    _setNum('params-adx-range-hi', _segs[0] && _segs[0][1]);
-                    _setNum('params-adx-range2-lo', _segs[1] && _segs[1][0]);
-                    _setNum('params-adx-range2-hi', _segs[1] && _segs[1][1]);
-                }
+                // ★★【2026-12-15 七态】原个股入场区间 / MA 参数已移除，不再回填旧控件。
                 _setSel('params-index-adx-code', params.index_adx_code);
                 // 大盘方向判定：未存过 ? 显式回填默认 two_day（2 日同向）
                 _setSel('params-index-adx-dir-mode',
                     params.index_adx_dir_mode || 'two_day');
                 _setBoolSel('params-enable-index-position-cap', params.enable_index_position_cap);
-                // ★★【2026-11-12 用户要求 ✓】v2.2 每档独立配置回填 ✓
-                // 规则1/2 回填
-                _setNum('params-index-cap-high-adx', params.index_cap_high_adx);
-                _setNum('params-index-cap-high-adx-upper',
-                    params.index_cap_high_adx_upper);
-                _setNum('params-index-cap-high-ratio', params.index_cap_high_ratio);
-                _setNum('params-index-cap-high-min-days', params.index_cap_high_min_days);
-                _setNum('params-index-cap-low-adx', params.index_cap_low_adx);
-                _setNum('params-index-cap-low-ratio', params.index_cap_low_ratio);
-                _setNum('params-index-cap-low-min-days', params.index_cap_low_min_days);
-                _setBoolSel('params-index-cap-low-require-above-ma',
-                    params.index_cap_low_require_above_ma);
-                _setNum('params-index-cap-ret60-floor', params.index_cap_ret60_floor);
-                _setNum('params-index-cap-ret60-ma-period',
-                    params.index_cap_ret60_ma_period);
-                _setNum('params-index-cap-v22-r5-min', params.index_cap_v22_r5_min);
-                _setNum('params-index-cap-v22-r5-max', params.index_cap_v22_r5_max);
-                _setSel('params-index-cap-v22-r5-dir', params.index_cap_v22_r5_dir);
-                _setSel('params-index-cap-v22-r5-ma', params.index_cap_v22_r5_ma);
-                _setNum('params-index-cap-v22-r5-ratio', params.index_cap_v22_r5_ratio);
-                _setSel('params-index-cap-v22-r5-pos',
-                    params.index_cap_v22_r5_pos || 'below_ma60');
-                _setNum('params-index-cap-v22-other-ratio',
-                    params.index_cap_v22_other_ratio);
-                // ★【2026-11-12 ✓】三条规则逐条开关回填（false 显式判 ✓ 不用 `||` ✗）
-                _setChk('params-index-cap-rule1-enabled', params.index_cap_rule1_enabled);
-                _setChk('params-index-cap-rule2-enabled', params.index_cap_rule2_enabled);
-                _setChk('params-index-cap-rule3-enabled', params.index_cap_rule3_enabled);
-                // ★★【2026-11-12 用户要求 ✓】**默认值直接填进输入框（可改）** ✗→✓
-                //   用户原话 ✓："不要在标签上把值写死（标签仅展示 r1-r5），
-                //     而应该在下方输入框作为默认值填入，允许修改" ✓
-                //   ⇒ 标签只留 r1~r5 ✓；yaml 里没存过的字段 ⇒ 这里用**代码默认值**预填 ✓，
-                //     用户直接改完保存即可 ✓（留空仍等于"用默认"✓，两者结果一致 ✓）。
-                (() => {
-                    const _V22_DEF = {
-                        r1: { min: 25, max: 35, dir: 'both_up', ma: 'none', ratio: 1.0 },
-                        r2: { min: 35, max: 45, dir: 'both_up', ma: 'none', ratio: 0.5 },
-                        r3: { min: 45, max: '', dir: 'both_up', ma: 'none', ratio: 0.3 },
-                        r4: { min: '', max: 25, dir: 'both_up', ma: 'above_ma', ratio: 0.3 },
-                        r5: { min: 25, max: '', dir: 'adx_down_index_up', ma: 'none', ratio: 0.5 },
-                    };
-                    const _fillIfEmpty = (id, v) => {
-                        const el = document.getElementById(id);
-                        if (el && el.value === '' && v !== '' && v !== null && v !== undefined) {
-                            el.value = String(v);
-                        }
-                    };
-                    Object.keys(_V22_DEF).forEach((t) => {
-                        const d = _V22_DEF[t];
-                        _fillIfEmpty(`params-index-cap-v22-${t}-min`, d.min);
-                        _fillIfEmpty(`params-index-cap-v22-${t}-max`, d.max);
-                        _fillIfEmpty(`params-index-cap-v22-${t}-dir`, d.dir);
-                        _fillIfEmpty(`params-index-cap-v22-${t}-ma`, d.ma);
-                        _fillIfEmpty(`params-index-cap-v22-${t}-ratio`, d.ratio);
-                    });
-                    _fillIfEmpty('params-index-cap-v22-other-ratio', 0);
-                    _fillIfEmpty('params-index-cap-ma-period', 20);
-                })();
-                _setNum('params-index-cap-ma-period', params.index_cap_ma_period);
+                // ★★【2026-12-15 七态】七态判定与仓位上限回填 ✓（留空/未设置 ⇒ 输入框留空 = 走默认）
+                _setNum('params-regime7-adx-threshold', params.regime7_adx_threshold);
+                _setNum('params-regime7-di-deadband', params.regime7_di_deadband);
+                _setNum('params-regime7-di-confirm-days', params.regime7_di_confirm_days);
+                _setNum('params-regime7-state-confirm-days', params.regime7_state_confirm_days);
+                _setNum('params-regime7-price-lookback', params.regime7_price_lookback);
+                _setNum('params-regime7-price-band', params.regime7_price_band);
+                _setNum('params-regime7-ma-period', params.regime7_ma_period);
+                _setNum('params-regime7-cap-range', params.regime7_cap_range);
+                _setNum('params-regime7-cap-bull-sprout', params.regime7_cap_bull_sprout);
+                _setNum('params-regime7-cap-bull-strong', params.regime7_cap_bull_strong);
+                _setNum('params-regime7-cap-bull-weak', params.regime7_cap_bull_weak);
+                _setNum('params-regime7-cap-bear-sprout', params.regime7_cap_bear_sprout);
+                _setNum('params-regime7-cap-bear-strong', params.regime7_cap_bear_strong);
+                _setNum('params-regime7-cap-bear-weak', params.regime7_cap_bear_weak);
                 // ★【2026-11-12 ✓】板块回退已删 ⇒ 三个键不再回填 ✗✓
                 // ★★【2026-10-10 用户要求 ✓】三条拥挤度应用阈值回填 ✓
                 //   （yaml 里没写 = 走代码默认 90/96/99 ✓ ⇒ 后端**不返回该键** ⇒ 回落空值 ✓；

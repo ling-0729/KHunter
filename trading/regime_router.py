@@ -1,37 +1,27 @@
 # -*- coding: utf-8 -*-
-"""ADX 自适应路由模块（独立功能，默认关闭）
+"""ADX 自适应路由模块（七态，独立功能，默认关闭）
 
-★★【2026-10-09 用户需求 ✓ REQ-2026-009】**分档判据已换成"大盘 ADX 三档"** ✗→✓ ★★
-
-  用户口径 ✓（四句 ✓）：
-    ① "重新规划自适应回测的分段，和**大盘 adx 的规则1、规则2、兜底对应**" ✓；
-    ② "**各挡位仓位，策略依然可以设置**" ✓；
-    ③ "**只是分档的规则变化了**" ✓；
-    ④ "**沿用**（键名）。策略和仓位**我在前端设置**即可" ✓。
-
-  ⇒ 本模块**只换"怎么判档"** ✗✓（其余一律不动 ✗）：
-    · 判据 = `trading/index_adx_filter.py::index_position_cap()['rule_id']` ✓
-      —— **单一真源** ✓、**零新增阈值** ✓（本模块**不再**自己算 ADX 阈值 ✗）；
-    · 映射（**键名沿用** ✓，见 `_REGIME_BY_RULE_ID` ✓）：
-        `high`（规则1 ✓ `ADX>25 ∧ 连续≥2天 ∧ 门槛日递增 ∧ **方向=上升或多头**` ✓）⇔ **明确** ✓
-        `low` （规则2 ✓ `ADX<18 ∧ dir上升 ∧ 收盘>MA20` ✓）   ⇔ **萌芽** ✓
-        `other`（兜底 ✓ 其余全部，**含缺数据** ✓）              ⇔ **震荡** ✓
-    · 旧 `band`（±1 迟滞 ✗）/`dir`/`regime_of` **不再参与判档** ✗✓ —— 新判据**自带确认** ✓
-      （规则1 自带"连续 ≥2 天 + 门槛日递增" ✓、规则2 自带"收盘 > MA20" ✓，见设计说明书 §3.4 ✓）；
-    · ⇒ 顺带**无状态** ✓（不再需要"预热"与 `regime_state.json` ✓，§0.2 ✓）；
-    · ⚠️ **逐票闸门**（`index_position_cap_gate` ✓）与**实盘**一律**不动** ✗（本次只改回测分档 ✓）。
+★★【2026-12-15 七态 MVP3】**分档判据 = 市场趋势七态** ★★
+  · 判据 = `trading/index_adx_filter.py::index_position_cap()['state']`
+    —— 单一真源、零新增阈值（本模块不自己算 ADX 阈值）；
+  · 七态档位键（`config/regime_router.yaml` 与 `DEFAULT_RULES` 同键）：
+      震荡 / 明确·多·萌芽 / 明确·多·趋势加强 / 明确·多·趋势减弱 /
+      明确·空·萌芽 / 明确·空·趋势加强 / 明确·空·趋势减弱；
+  · 判档**无状态**（不再需要预热与 `regime_state.json`）；
+  · 旧 `rule_id`（high/low/other）与 `_REGIME_BY_RULE_ID` 仅保留兼容；
+  · 逐票闸门（`index_position_cap_gate`）与实盘口径不动。
 
 决定当日的：选股策略 / 择时策略 / 仓位系数 / 买入执行方式
-  ★ 四者**一律取自配置** ✓（`regime_router.yaml` ✓；用户在前端设置 ✓ —— 本模块不代你决定 ✗）
+  ★ 四者一律取自配置（`regime_router.yaml`；用户在前端设置）
 
-设计文档：`spec/REQ-2026-009-自适应回测分段与大盘ADX三档对应-设计说明书.md` ✓
+设计文档：`doc/市场趋势七态判定与仓位控制_需求详细设计说明书.md`
 
 核心特性：
   1. 独立、无副作用、可单测；异常一律回退 disabled，不阻断主流程
-  2. ★ 判档**无状态**、**单一口径**（与大盘闸门**同源** ✓ ⇒ 不可能判成不同档 ✓）
-  3. `confirm_days > 1` 时按"**前溯同档**"确认（**无状态实现** ✓；默认 1 = 不附加确认 ✓）
+  2. 判档无状态、单一口径（与大盘闸门同源）
+  3. `confirm_days > 1` 时按"前溯同档"确认（无状态实现；默认 1 = 不附加确认）
   4. 人工覆盖优先于自动路由
-  5. 防前视：判据硬钉 **T-1**（经 `backtest_gate_config` ✓），只用到 `trade_date` 及之前 ✓
+  5. 防前视：判据硬钉 T-1（经 `backtest_gate_config`），只用到 `trade_date` 及之前
 
 使用示例：
     router = RegimeRouter()
@@ -63,9 +53,14 @@ _STATE_PATH = _PROJECT_ROOT / 'data' / 'running' / 'regime_state.json'
 #   震荡 → ma_limit  ：弱趋势 → 保守，挂均线委托价
 #   参数与口径见 config/backtest_engine_config.yaml 的 buy_execution
 BUY_EXECUTION_BY_REGIME: Dict[str, str] = {
-    '明确': 'open',
-    '萌芽': 'ma_limit',
+    # 七态默认（2026-12-15 替换三档）：多头强趋势 open，其余保守 ma_limit
+    '明确·多·趋势加强': 'open',
+    '明确·多·趋势减弱': 'open',
+    '明确·多·萌芽': 'open',
     '震荡': 'ma_limit',
+    '明确·空·萌芽': 'ma_limit',
+    '明确·空·趋势加强': 'ma_limit',
+    '明确·空·趋势减弱': 'ma_limit',
 }
 
 
@@ -104,12 +99,20 @@ def is_no_selection(value) -> bool:
 #   震荡(<20)  → 沿用原"震荡·空头"配置（弱趋势少参与，保守）
 # buy_execution：买入执行方式（open=T日开盘价 | ma_limit=均线委托价）
 DEFAULT_RULES: Dict[str, Dict] = {
-    '明确': {'selector': '多方炮策略', 'timing': 'uptrend_pullback', 'position': 1.0,
-             'buy_execution': 'open'},
-    '萌芽': {'selector': '多方炮策略', 'timing': 'macd_bollinger', 'position': 0.5,
+    '震荡': {'selector': '空仓', 'timing': 'uptrend_pullback', 'position': 0.3,
              'buy_execution': 'ma_limit'},
-    '震荡': {'selector': '2560战法选股策略', 'timing': 'macd_bollinger', 'position': 0.3,
-             'buy_execution': 'ma_limit'},
+    '明确·多·萌芽': {'selector': '空仓', 'timing': 'turtle_plus', 'position': 0.5,
+                  'buy_execution': 'open'},
+    '明确·多·趋势加强': {'selector': '金三角策略', 'timing': 'turtle_plus',
+                    'position': 1.0, 'buy_execution': 'open'},
+    '明确·多·趋势减弱': {'selector': '空仓', 'timing': 'turtle_plus',
+                    'position': 0.5, 'buy_execution': 'open'},
+    '明确·空·萌芽': {'selector': '空仓', 'timing': 'uptrend_pullback',
+                 'position': 0.0, 'buy_execution': 'ma_limit'},
+    '明确·空·趋势加强': {'selector': '空仓', 'timing': 'uptrend_pullback',
+                    'position': 0.0, 'buy_execution': 'ma_limit'},
+    '明确·空·趋势减弱': {'selector': '空仓', 'timing': 'uptrend_pullback',
+                    'position': 0.0, 'buy_execution': 'ma_limit'},
 }
 
 DEFAULT_CONFIG: Dict = {
@@ -160,14 +163,27 @@ class RouteDecision:
     #   （**保留字段仅为兼容既有消费方** ✗ ⇒ 新代码请看 `tag` / `rule_id` ✓）
     confirm_count: int = 0           # 当前连续确认天数（`confirm_days > 1` 时有意义 ✓）
     # ★★【2026-10-09 REQ-2026-009 ✓】**判据自证字段** ✓（全部来自 `index_position_cap` ✓）★★
-    tag: str = ''                    # 判据名（'规则1' | '规则2' | '兜底' ✓）
-    rule_id: str = ''                # 'high' | 'low' | 'other'（**唯一判档凭据** ✓）
-    rule: str = ''                   # 判定归因（中文 ✓，如"只连续 1 天"✗）
+    tag: str = ''                    # 判据名（七态键 / 兜底）
+    rule_id: str = ''                # 兼容旧消费方：high | low | other
+    rule: str = ''                   # 判定归因（中文 ✓）
     adx: Optional[float] = None      # 判据用的 ADX（T-1 ✓）
-    dir: str = ''                    # 判据用的方向（T-1 ✓）
-    high_streak: Optional[int] = None      # 规则1：连续 `>25` 天数 ✓
-    high_step_up: Optional[bool] = None    # 规则1：门槛日是否高于前一交易日 ✓
-    error: str = ''                  # 非空 ⇒ 大盘数据不可用 ⇒ 落**兜底** ✓
+    dir: str = ''                    # 判据用的 ADX 方向（T-1 ✓）
+    high_streak: Optional[int] = None      # 兼容保留
+    high_step_up: Optional[bool] = None    # 兼容保留
+    error: str = ''                  # 非空 ⇒ 大盘数据不可用 ⇒ 走保守兜底 ✓
+    # ★★【2026-12-15 七态字段】★★
+    state: str = ''                  # 七态键（震荡 / 明确·多·萌芽 ...）
+    direction: str = ''              # DI 方向确认（多/空/不明）
+    phase: str = ''                  # 萌芽/趋势加强/趋势减弱
+    position_cap: float = 0.0        # 当日仓位上限（0~1）
+    allow_buy: bool = False          # 七态允许开新仓
+    allow_add: bool = False           # 七态允许加仓（★2026-12-17：仅震荡/明确·多三态）
+    force_clear: bool = False        # 强制清仓（★2026-12-17：任一明确·空态）
+    state_date: str = ''             # 判定所用交易日（T-1 / T）
+    di_diff: Optional[float] = None  # DI差
+    price_ok: Optional[bool] = None  # 价格确认
+    ma20_ok: Optional[bool] = None   # MA20 同侧
+    basis: str = ''                  # 判定依据（七态引擎）
 
     def is_active(self) -> bool:
         return self.source in ('auto', 'manual', 'stale')
@@ -201,6 +217,13 @@ class RegimeRouter:
         self.index_code = cfg.get('index_code') or '000985.CSI'
         self.init_immediate = bool(cfg.get('init_immediate', True))
         self.rules: Dict[str, Dict] = cfg.get('rules') or DEFAULT_RULES
+        # 七态规则：YAML / 前端只覆盖部分状态时补齐默认，避免缺键导致 disabled
+        if isinstance(self.rules, dict):
+            merged_rules = {k: dict(v) for k, v in DEFAULT_RULES.items()}
+            for k, v in self.rules.items():
+                if isinstance(v, dict):
+                    merged_rules[str(k)] = {**merged_rules.get(str(k), {}), **v}
+            self.rules = merged_rules
         self.manual: Dict = cfg.get('manual_override') or {}
         # 【2026-09-26 删除 ✗】原 `self.direction_filter`（-DI>+DI 不开新仓）已整体移除 ✓
         self.state_path = Path(cfg.get('state_file') or _STATE_PATH)
@@ -359,19 +382,24 @@ class RegimeRouter:
         """
         cap = cap or {}
         rid = cap.get('rule_id')
+        state = str(cap.get('state') or '')
         bits = [f'日期={trade_date}',
                 f'档位={regime or "-"}',
-                f'判据={self.tag_of_rule_id(rid)}({rid or "-"})',
+                f'状态={state or "数据缺失"}',
+                f'方向={cap.get("direction") or "-"}',
+                f'阶段={cap.get("phase") or "-"}',
                 f'ADX={cap.get("adx") if cap.get("adx") is not None else "-"}',
-                f'dir={cap.get("dir") or "-"}']
-        if rid == 'high':
-            _streak = cap.get('high_streak')
-            bits += [f'连续={_streak if _streak is not None else "-"}天',
-                     f'门槛日递增={"是" if cap.get("high_step_up") else "否"}']
-        if cap.get('rule'):
-            bits.append(f'归因={cap.get("rule")}')
+                f'dir={cap.get("dir") or "-"}',
+                f'DI差={cap.get("di_diff") if cap.get("di_diff") is not None else "-"}',
+                f'价格确认={"是" if cap.get("price_ok") else "否"}',
+                f'MA20={"是" if cap.get("ma20_ok") else "否"}',
+                f'仓位上限={float(cap.get("cap") or 0.0):.0%}',
+                f'允许买={"是" if cap.get("allow_buy") else "否"}',
+                f'允许加={"是" if cap.get("allow_add") else "否"}',
+                f'强制清仓={"是" if cap.get("force_clear") else "否"}',
+                f'判据={self.tag_of_rule_id(rid)}({rid or "-"})']
         if cap.get('error'):
-            bits.append(f'数据={cap.get("error")}⇒兜底')
+            bits.append(f'数据={cap.get("error")}⇒保守兜底')
         if source:
             bits.append(f'来源={source}')
         if count:
@@ -438,17 +466,36 @@ class RegimeRouter:
             #   · ⚠️ 旧字段 `raw_regime`（旧 band 即时档 ✗）**恒为空** ✓（保留字段仅为兼容 ✓）；
             #   · 防前视 ✓：`judge()` 内部经 `backtest_gate_config` **硬钉 T-1** ✓
             #     （与普通回测、与逐票闸门**逐字同口径** ✓）。
-            cap = self.judge(trade_date)                        # ★ 唯一判据 ✓
-            rid = str(cap.get('rule_id') or 'other')
-            regime = self.regime_of_rule_id(rid)                # ★ 键名**沿用** ✓
+            cap = self.judge(trade_date)                        # ★ 唯一判据（七态）✓
+            raw_state = str(cap.get('state') or '')
+            try:
+                from utils.regime7_state import STATE_LABELS
+            except Exception:
+                STATE_LABELS = ()
+            regime = raw_state if raw_state in STATE_LABELS else '震荡'
+            rid = str(cap.get('rule_id') or ('high' if float(cap.get('cap') or 0) >= 0.999
+                                             else ('low' if float(cap.get('cap') or 0) > 0
+                                                   else 'other')))
             decision.rule_id = rid
-            decision.tag = self.tag_of_rule_id(rid)             # ★ 判据名（展示 ✓）
-            decision.rule = str(cap.get('rule') or '')          # ★ 中文归因 ✓
+            decision.state = raw_state
+            decision.tag = raw_state or self.tag_of_rule_id(rid)
+            decision.rule = str(cap.get('rule') or '')
             decision.adx = cap.get('adx')
             decision.dir = str(cap.get('dir') or '')
             decision.high_streak = cap.get('high_streak')
             decision.high_step_up = cap.get('high_step_up')
             decision.error = str(cap.get('error') or '')
+            decision.direction = str(cap.get('direction') or '')
+            decision.phase = str(cap.get('phase') or '')
+            decision.position_cap = float(cap.get('cap') or 0.0)
+            decision.allow_buy = bool(cap.get('allow_buy'))
+            decision.allow_add = bool(cap.get('allow_add'))
+            decision.force_clear = bool(cap.get('force_clear'))
+            decision.state_date = str(cap.get('state_date') or '')
+            decision.di_diff = cap.get('di_diff')
+            decision.price_ok = cap.get('price_ok')
+            decision.ma20_ok = cap.get('ma20_ok')
+            decision.basis = str(cap.get('basis') or '')
 
             # ★ 确认天数（★ **无状态实现** ✓：前溯若干交易日的**同一判据** ✓）
             #   ⚠️ 与旧"状态机连续计数"**不同** ✗✓：旧法靠逐日递推的状态（路径依赖 ✗），
@@ -456,7 +503,7 @@ class RegimeRouter:
             #   ⚠️ `confirm_days = 1`（**当前 yaml 取值** ✓）⇒ **不附加确认** ✓（零额外查询 ✓）。
             count = 1
             if self.confirm_days > 1:
-                count = self._confirm_count(trade_date, rid)
+                count = self._confirm_count(trade_date, raw_state or regime)
                 if count < self.confirm_days and not self.init_immediate:
                     decision.source = 'pending'
                     decision.confirm_count = count
@@ -478,15 +525,8 @@ class RegimeRouter:
             logger.warning(f'[RegimeRouter] 决策异常，回退 disabled: {e}')
             return RouteDecision(source='disabled')
 
-    def _confirm_count(self, trade_date: str, rule_id: str) -> int:
-        """**前溯同档天数** ✓（**无状态** ✓）：自 `trade_date` 往前数，**判据相同**的连续天数 ✓
-
-        用途 ✓：`confirm_days > 1` 时的"确认" ✓。
-        ⚠️ 与旧"状态机连续计数"**不同** ✗✓：旧法靠**逐日递推状态**（路径依赖 ⇒ 需预热 ✗）；
-          本法则**独立回放**若干日 ✓ ⇒ 结果与**回测起点无关** ✓（设计说明书 §5-A4 ✓）。
-        ⚠️ 前溯上限 = `confirm_days - 1` 日 ✓（防误配超大值空转 ✗）；
-        ⚠️ 取不到交易日历时 ⇒ 返回 **1** ✓（= 不附加确认 ✓，**绝不阻断** ✓）。
-        """
+    def _confirm_count(self, trade_date: str, state_key: str) -> int:
+        """前溯同七态天数（confirm_days > 1 时附加确认；默认 1 不附加）"""
         n = max(1, int(self.confirm_days or 1))
         if n <= 1:
             return 1
@@ -500,7 +540,8 @@ class RegimeRouter:
                 d = get_previous_trading_day(d) or ''
             except Exception:
                 d = ''
-            if not d or str(self.judge(d).get('rule_id') or '') != rule_id:
+            cur = str((self.judge(d) or {}).get('state') or '') if d else ''
+            if not d or cur != state_key:
                 break
             cnt += 1
         return cnt
@@ -513,6 +554,8 @@ class RegimeRouter:
         （实证从未生效 ✓，见 `DEFAULT_CONFIG` 注释 ✓）⇒ 入参 `adx_rec` 随之移除 ✓。
         """
         rule = self.rules.get(regime)
+        if not rule:
+            rule = DEFAULT_RULES.get(regime)
         if not rule:
             logger.debug(f'路由表缺少 regime={regime}，回退 disabled')
             decision.source = 'disabled'

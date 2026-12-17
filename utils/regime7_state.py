@@ -13,9 +13,16 @@
   · 价格确认：多头 收盘 ≥ 20日最高收盘×0.985；空头 收盘 ≤ 20日最低收盘×1.015；
     MA20：多头 收盘>MA20，空头 收盘<MA20；窗口和 MA20 均包含信号日当日。
   · 七态：震荡 / 明确·多·萌芽|趋势加强|趋势减弱 / 明确·空·萌芽|趋势加强|趋势减弱。
+  · 萌芽（2026-12-17 调整）：
+    多萌芽两种进入方式（任一即可；★2026-12-17：不再附加“状态连续2日确认”，满足即切）：
+      方式一：方向确认多 + ADX方向上升 + ADX≤30 + MA20 连续两日向上；
+      方式二（底部回升特例）：收盘>MA20、收盘≤MA20×1.015、收盘≥20日最低收盘×1.05、
+        20日低点距今≤12交易日、ADX≤35；不要求DI多确认/dir上升/ADX≤30。
+    空萌芽：常规路径 + MA20 连续两日向下（不设顶部回落特例）。
+    MA20 连续两日方向：MA20(T)>MA20(T-1)>MA20(T-2) 为向上，反向为向下。
   · 状态切换：候选目标状态连续 2 个交易日一致才生效，无单日状态段。
-  · 交易权限：按设计权限表；加仓除「明确·空·趋势加强」外允许且不受仓位上限控制；
-    强制清仓仅「明确·空·趋势加强」触发。
+  · 交易权限（★2026-12-17 用户要求更新）：任一「明确·空」态（萌芽/趋势加强/趋势减弱）
+    ⇒ 立即强制清仓 + 禁止买入 + 禁止加仓；其余状态（震荡 + 明确·多三态）允许买入/加仓。
 """
 import logging
 import math
@@ -52,9 +59,9 @@ DIR_UNKNOWN = '不明'
 ADX_DIR_UP = '上升'
 ADX_DIR_DOWN = '下降'
 
-#: 七态默认仓位上限（小数，0.30 = 30%）
+#: 七态默认仓位上限（小数，0.30 = 30%；★2026-12-17：震荡默认 0%，前端可配）
 DEFAULT_POSITION_CAPS: Dict[str, float] = {
-    STATE_RANGE: 0.30,
+    STATE_RANGE: 0.0,
     STATE_BULL_SPROUT: 0.50,
     STATE_BULL_STRONG: 1.00,
     STATE_BULL_WEAK: 0.50,
@@ -63,12 +70,21 @@ DEFAULT_POSITION_CAPS: Dict[str, float] = {
     STATE_BEAR_WEAK: 0.0,
 }
 
-#: 允许买入（开新仓）的状态集合
+#: ★【2026-12-17 用户要求】明确·空三态（任一即：强制清仓 + 禁买 + 禁加仓）
+BEAR_STATES: Tuple[str, ...] = (
+    STATE_BEAR_SPROUT, STATE_BEAR_STRONG, STATE_BEAR_WEAK,
+)
+
+#: 允许买入（开新仓）的状态集合（明确·空三态均不在其中）
 ALLOW_BUY_STATES: Tuple[str, ...] = (
     STATE_RANGE, STATE_BULL_SPROUT, STATE_BULL_STRONG, STATE_BULL_WEAK,
 )
-#: 强制清仓状态
-FORCE_CLEAR_STATES: Tuple[str, ...] = (STATE_BEAR_STRONG,)
+#: 允许加仓的状态集合（★2026-12-17：明确·空三态一律禁止加仓）
+ALLOW_ADD_STATES: Tuple[str, ...] = (
+    STATE_RANGE, STATE_BULL_SPROUT, STATE_BULL_STRONG, STATE_BULL_WEAK,
+)
+#: 强制清仓状态（★2026-12-17 用户要求：明确·空三态全部立即清仓）
+FORCE_CLEAR_STATES: Tuple[str, ...] = BEAR_STATES
 
 
 # ------------------------------------------------------------------ 参数
@@ -78,10 +94,15 @@ class Regime7Params:
     adx_threshold: float = 30.0
     di_deadband: float = 3.0
     di_confirm_days: int = 3
-    state_confirm_days: int = 2
+    state_confirm_days: int = 1      # ★2026-12-17：不再额外等待状态连续2日确认（默认1=满足即切）
     price_lookback: int = 20
     price_band: float = 0.015
     ma_period: int = 20
+    # ★【2026-12-17 用户要求】明确·多·萌芽「方式二：底部回升特例」参数
+    bottom_adx_threshold: float = 35.0     # 方式二 ADX 上限
+    bottom_ma_band: float = 0.015          # 收盘 ≤ MA20 × (1 + band)
+    bottom_rebound_pct: float = 0.05       # 收盘 ≥ 20日最低收盘 × (1 + pct)
+    bottom_low_max_age: int = 12           # 20日低点距今最大交易日数
     position_caps: Tuple[Tuple[str, float], ...] = tuple(DEFAULT_POSITION_CAPS.items())
 
 
@@ -221,6 +242,80 @@ def ma20_side(close: Any, ma20: Any, direction: str) -> bool:
     return False
 
 
+def ma20_direction(closes: Any, period: int = 20) -> Tuple[Optional[float], bool, bool]:
+    """计算 MA20 当日值及其连续两日方向（★2026-12-17 用户口径：两天连续）
+
+    向上 = MA20(T) > MA20(T-1) > MA20(T-2)；向下 = MA20(T) < MA20(T-1) < MA20(T-2)。
+    窗口不足 period+2 根时方向均返回 False（保守）。
+    """
+    try:
+        seq = tuple(float(x) for x in (closes or ()))
+    except (TypeError, ValueError):
+        return None, False, False
+    n = max(2, int(period or 20))
+    if len(seq) < n:
+        return None, False, False
+    ma_t = sum(seq[-n:]) / n
+    if len(seq) < n + 2:
+        return ma_t, False, False
+    ma_t1 = sum(seq[-n - 1:-1]) / n
+    ma_t2 = sum(seq[-n - 2:-2]) / n
+    return ma_t, bool(ma_t > ma_t1 > ma_t2), bool(ma_t < ma_t1 < ma_t2)
+
+
+def low_age_days(look_win: Any) -> Optional[int]:
+    """20日窗口最低收盘距今的交易日数（同一低点取最近一次；空窗口返回 None）"""
+    try:
+        seq = tuple(float(x) for x in (look_win or ()))
+    except (TypeError, ValueError):
+        return None
+    if not seq:
+        return None
+    lo = min(seq)
+    # 从右往左找最近一次最低值 ⇒ 距离今天的交易日数最小
+    for idx in range(len(seq) - 1, -1, -1):
+        if seq[idx] == lo:
+            return len(seq) - 1 - idx
+    return None
+
+
+def bottom_rebound_ok(close: Any, ma20: Any, low20: Any, low_age: Any,
+                      adx: Any, params: Optional["Regime7Params"] = None) -> bool:
+    """★【2026-12-17 用户要求】明确·多·萌芽「方式二：底部回升特例」判定
+
+    条件：收盘>MA20、收盘≤MA20×(1+band)、收盘≥20日最低收盘×(1+pct)、
+    20日低点距今≤max_age 个交易日、ADX≤bottom_adx_threshold。
+    不要求 DI 多确认 / ADX 方向上升 / ADX≤30。
+    """
+    p = params or DEFAULT_PARAMS
+    c, m, lo = _fin(close), _fin(ma20), _fin(low20)
+    if c is None or m is None or lo is None:
+        return False
+    adx_v = _fin(adx)
+    if adx_v is None or adx_v > float(p.bottom_adx_threshold):
+        return False
+    if low_age is None:
+        return False
+    try:
+        age = int(low_age)
+    except (TypeError, ValueError):
+        return False
+    if age > int(p.bottom_low_max_age):
+        return False
+    # 收盘 > MA20（严格）
+    if c <= m:
+        return False
+    # 收盘 ≤ MA20×(1+band)（带极小相对容差，避免浮点边界误判）
+    eps_m = 1e-9 * max(1.0, abs(m))
+    if c > m * (1.0 + float(p.bottom_ma_band)) + eps_m:
+        return False
+    # 收盘 ≥ 20日最低收盘×(1+pct)
+    eps_lo = 1e-9 * max(1.0, abs(lo))
+    if c < lo * (1.0 + float(p.bottom_rebound_pct)) - eps_lo:
+        return False
+    return True
+
+
 # ------------------------------------------------------------------ 权限表
 def trade_permission(state: str,
                      params: Optional[Regime7Params] = None) -> Dict[str, Any]:
@@ -230,8 +325,9 @@ def trade_permission(state: str,
     return {
         'position_cap': float(caps.get(key, DEFAULT_POSITION_CAPS.get(key, 0.0))),
         'allow_buy': key in ALLOW_BUY_STATES,
-        # 用户 2026-12-15 口径：除「明确·空·趋势加强」外均允许加仓
-        'allow_add': key != STATE_BEAR_STRONG,
+        # ★2026-12-17 用户要求：任一明确·空态禁止加仓
+        'allow_add': key in ALLOW_ADD_STATES,
+        # ★2026-12-17 用户要求：任一明确·空态立即强制清仓
         'force_clear': key in FORCE_CLEAR_STATES,
     }
 
@@ -250,11 +346,14 @@ class Regime7State:
     di_ok: bool = False
     price_ok: bool = False
     ma20_ok: bool = False
+    ma20_up: bool = False            # MA20 连续两日向上（★2026-12-17）
+    ma20_down: bool = False          # MA20 连续两日向下（★2026-12-17）
+    bottom_rebound: bool = False     # 方式二：底部回升特例（仅多萌芽）
     close: Optional[float] = None
     ma20: Optional[float] = None
     high20: Optional[float] = None
     low20: Optional[float] = None
-    position_cap: float = 0.30
+    position_cap: float = 0.0
     allow_buy: bool = False
     allow_add: bool = False
     force_clear: bool = False
@@ -294,18 +393,24 @@ def candidate_state(current: str, ctx: Mapping[str, Any],
                     params: Optional[Regime7Params] = None) -> str:
     """按规则与生命周期约束计算当日候选目标状态（不含 2 日确认）
 
+    ★【2026-12-17 用户要求】明确·多·萌芽分两种进入方式（任一即可；不再附加状态连续2日确认，
+    其他规则本身已含连续/两日条件；大盘与个股共用同一参数）：
+      · 方式一（常规）：方向确认多 + ADX 方向上升 + ADX≤30 + MA20 连续两日向上；
+      · 方式二（底部回升特例）：收盘>MA20、收盘≤MA20×1.015、收盘≥20日最低收盘×1.05、
+        20日低点距今≤12个交易日、ADX≤35；不要求 DI 多确认/dir 上升/ADX≤30；
+        不可从趋势减弱直接转入（本函数趋势减弱本就不会转萌芽）。
+      空萌芽：常规路径额外要求 MA20 连续两日向下；不设顶部回落特例。
+
     Args:
         current: 当前七态键
         ctx: 含 direction(多/空/不明), adx, adx_dir(上升/下降/''),
-             price_ok(按已确认方向), ma20_ok(按已确认方向)
+             price_ok(按已确认方向), ma20_ok(按已确认方向),
+             ma20_up / ma20_down（MA 连续两日方向）, bottom_rebound（方式二）
         params: 判定参数
     """
     p = params or DEFAULT_PARAMS
     cur = current if current in STATE_LABELS else STATE_RANGE
     direction = str(ctx.get('direction') or DIR_UNKNOWN)
-    # 方向不明已确认 ⇒ 任意状态先回震荡
-    if direction not in (DIR_BULL, DIR_BEAR):
-        return STATE_RANGE
     adx = _fin(ctx.get('adx'))
     # 关键数据缺失 ⇒ 不做状态切换（保守保持当前状态）
     if adx is None:
@@ -317,33 +422,63 @@ def candidate_state(current: str, ctx: Mapping[str, Any],
     adx_le = adx <= float(p.adx_threshold)
     price_ok = bool(ctx.get('price_ok'))
     ma20_ok = bool(ctx.get('ma20_ok'))
-    side = DIR_BULL if direction == DIR_BULL else DIR_BEAR
+    ma20_up = bool(ctx.get('ma20_up'))
+    ma20_down = bool(ctx.get('ma20_down'))
+    bottom = bool(ctx.get('bottom_rebound'))
+    # 加强条件（ADX>30 + dir 上升 + 价格确认 + 收盘在 MA20 同侧）
+    strong_ok = adx_gt and dir_up and price_ok and ma20_ok
+    # 常规萌芽（方式一）：多需 MA20 连续两日向上；空需 MA20 连续两日向下
+    bull_regular = (direction == DIR_BULL) and dir_up and adx_le and ma20_up
+    bear_regular = (direction == DIR_BEAR) and dir_up and adx_le and ma20_down
 
-    # ① 震荡：仅允许在 ADX≤阈值 且 ADX 方向上升时进入萌芽
+    # ① 震荡：常规萌芽（方式一）或底部回升特例（方式二，仅多萌芽）
     if cur == STATE_RANGE:
-        if dir_up and adx_le:
-            return STATE_BULL_SPROUT if side == DIR_BULL else STATE_BEAR_SPROUT
+        if bull_regular:
+            return STATE_BULL_SPROUT
+        if bear_regular:
+            return STATE_BEAR_SPROUT
+        if bottom:
+            return STATE_BULL_SPROUT
         return STATE_RANGE
 
-    # ② 方向翻转：只有萌芽↔反向萌芽可直接切换，其余一律先回震荡
+    # ② 方向失效（确认方向不明）：除震荡外一律转震荡；
+    #    ★方式二（底部回升）不要求 DI 多确认 ⇒ 多萌芽在方式二条件持续时可维持
+    if direction not in (DIR_BULL, DIR_BEAR):
+        if cur == STATE_BULL_SPROUT and bottom:
+            return STATE_BULL_SPROUT
+        return STATE_RANGE
+
+    # ③ 方向翻转：只有萌芽↔反向萌芽可直接切换，且新方向须满足其萌芽条件
+    #   ★方式二不要求 DI 多确认：方向为空但底部回升条件持续时，多萌芽继续维持
     cur_side = _side_of_state(cur)
+    side = DIR_BULL if direction == DIR_BULL else DIR_BEAR
     if cur_side != side:
-        if cur in (STATE_BULL_SPROUT, STATE_BEAR_SPROUT) and dir_up and adx_le:
-            return STATE_BULL_SPROUT if side == DIR_BULL else STATE_BEAR_SPROUT
+        if cur in (STATE_BULL_SPROUT, STATE_BEAR_SPROUT):
+            if side == DIR_BULL and (bull_regular or bottom):
+                return STATE_BULL_SPROUT
+            if side == DIR_BEAR:
+                if bear_regular:
+                    return STATE_BEAR_SPROUT
+                if cur == STATE_BULL_SPROUT and bottom:
+                    return STATE_BULL_SPROUT
         return STATE_RANGE
 
-    # ③ 同方向内部生命周期
+    # ④ 同方向内部生命周期
     if side == DIR_BULL:
         sprout, strong, weak = STATE_BULL_SPROUT, STATE_BULL_STRONG, STATE_BULL_WEAK
     else:
         sprout, strong, weak = STATE_BEAR_SPROUT, STATE_BEAR_STRONG, STATE_BEAR_WEAK
-    strong_ok = adx_gt and dir_up and price_ok and ma20_ok
 
     if cur == sprout:
+        if strong_ok:
+            return strong
         if adx_gt:
-            return strong if strong_ok else STATE_RANGE
-        # ADX≤阈值
-        return sprout if dir_up else STATE_RANGE
+            # 多萌芽：ADX∈(30,35] 且方式二满足 ⇒ 维持萌芽（非底部回升路径转震荡）
+            if side == DIR_BULL and bottom:
+                return sprout
+            return STATE_RANGE
+        # ADX≤30：未满足加强条件 ⇒ 维持萌芽（不要求 ADX 方向上升）
+        return sprout
 
     if cur == strong:
         return weak if dir_down else strong
@@ -403,8 +538,8 @@ def step(run: Optional[Regime7RunState], bar: Any,
     di_ok = plus_di is not None and minus_di is not None
     di_diff = (plus_di - minus_di) if di_ok else None
 
-    # ① 收盘窗口（含当日；不足以计算时后续判定自动不满足）
-    max_win = max(int(p.price_lookback or 1), int(p.ma_period or 1), 1)
+    # ① 收盘窗口（含当日；至少保留 ma_period+2 根以计算 MA20 连续两日方向）
+    max_win = max(int(p.price_lookback or 1), int(p.ma_period or 1) + 2, 1)
     closes = rs.closes
     if close is not None:
         closes = (tuple(closes) + (close,))[-max_win:]
@@ -413,8 +548,10 @@ def step(run: Optional[Regime7RunState], bar: Any,
     look_win = closes[-look:] if len(closes) >= look else ()
     high20 = max(look_win) if look_win else None
     low20 = min(look_win) if look_win else None
-    ma_win = closes[-ma_n:] if len(closes) >= ma_n else ()
-    ma20 = (sum(ma_win) / len(ma_win)) if ma_win else None
+    low_age = low_age_days(look_win)
+    ma20, ma20_up, ma20_down = ma20_direction(closes, ma_n)
+    # 方式二：底部回升特例（MA20/20日低点/低点年龄/ADX 均满足）
+    bottom_rebound = bottom_rebound_ok(close, ma20, low20, low_age, adx, p)
 
     # ② ADX 方向（复用既有两日同向状态机）
     adx_state = adx_step(rs.adx_state, adx)
@@ -433,13 +570,15 @@ def step(run: Optional[Regime7RunState], bar: Any,
     current = rs.current_state if rs.current_state in STATE_LABELS else STATE_RANGE
     data_ok = adx is not None and close is not None and di_ok
     ctx = {'direction': direction, 'adx': adx, 'adx_dir': adx_dir,
-           'price_ok': price_ok, 'ma20_ok': ma20_ok}
+           'price_ok': price_ok, 'ma20_ok': ma20_ok,
+           'ma20_up': ma20_up, 'ma20_down': ma20_down,
+           'bottom_rebound': bottom_rebound}
     if data_ok:
         cand = candidate_state(current, ctx, p)
     else:
         cand = current
 
-    # ⑥ 目标状态连续 N 日确认（默认 2 日；单日不切）
+    # ⑥ 目标状态确认（★2026-12-17：默认 1 日 ⇒ 满足候选条件当日即切换；仍可按配置调整）
     confirm_need = max(1, int(p.state_confirm_days or 1))
     new_state = current
     pending_state = rs.pending_state
@@ -468,11 +607,13 @@ def step(run: Optional[Regime7RunState], bar: Any,
     phase = phase_of(new_state)
 
     # ⑧ 归因文本（人话一行）
+    _ma_dir_txt = '上升' if ma20_up else ('下降' if ma20_down else '未定')
     bits = [f'方向确认={direction}(原始={raw_di or "缺DI"},连{di_direction.streak}日)',
             f'ADX={adx if adx is not None else "缺"}({adx_dir or "未定"})',
             f'DI差={di_diff if di_diff is not None else "缺"}',
             f'价格确认={"是" if price_ok else "否"}',
-            f'MA20={"是" if ma20_ok else "否"}']
+            f'MA20={"是" if ma20_ok else "否"}(方向{_ma_dir_txt})',
+            f'底部回升={"是" if bottom_rebound else "否"}']
     if not di_ok:
         bits.append('缺DI数据⇒保守不切换/禁买')
     if not data_ok:
@@ -489,6 +630,8 @@ def step(run: Optional[Regime7RunState], bar: Any,
         date=date, state=new_state, direction=direction, phase=phase,
         adx=adx, adx_dir=adx_dir, di_diff=di_diff, di_ok=di_ok,
         price_ok=bool(price_ok), ma20_ok=bool(ma20_ok),
+        ma20_up=bool(ma20_up), ma20_down=bool(ma20_down),
+        bottom_rebound=bool(bottom_rebound),
         close=close, ma20=ma20, high20=high20, low20=low20,
         position_cap=perm['position_cap'], allow_buy=allow_buy,
         allow_add=allow_add, force_clear=perm['force_clear'],

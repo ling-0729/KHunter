@@ -528,6 +528,41 @@ def is_limit_up(price, prev_close, stock_code: str, stock_name: str = '',
         return False
 
 
+def limit_down_price(prev_close: float, stock_code: str,
+                     stock_name: str = '') -> float:
+    """**跌停价** ✓ = 前收 ×(1 − 幅度) ✓，四舍五入到分（与交易所口径一致 ✓）。
+
+    异常/前收非正 ⇒ 返回 `0.0` ✓（调用方据此**不判跌停**✗✓ —— 宁可不豁免，不误判 ✓）。
+    """
+    from decimal import ROUND_HALF_UP, Decimal
+    try:
+        pc = float(prev_close)
+        if pc <= 0:
+            return 0.0
+        pct = resolve_limit_up_pct(stock_code, stock_name)
+        v = Decimal(str(pc)) * (Decimal('1') - Decimal(str(pct)))
+        return float(v.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP))
+    except Exception:
+        return 0.0
+
+
+def is_limit_down(price, prev_close, stock_code: str, stock_name: str = '',
+                  tol: float = 0.005) -> bool:
+    """`price` **是否已到跌停** ✓（`tol` 半分钱容差 ✓，吃掉浮点误差 ✓）。
+
+    ⚠️ 用途 ✓：七态强制清仓的**跌停豁免**判据 ✓ —— 开盘即跌停（无法卖出）⇒ 豁免当日卖出 ✓，
+      状态仍为任一「明确·空」态时次日重试 ✓。
+    ⚠️ 取不到跌停价 / `price` 为空 ⇒ `False` ✓（不豁免 ⇒ 仍尝试卖出 ✓，保守 ✓）。
+    """
+    try:
+        ld = limit_down_price(prev_close, stock_code, stock_name)
+        if ld <= 0 or price is None:
+            return False
+        return float(price) <= ld + float(tol)
+    except Exception:
+        return False
+
+
 if __name__ == '__main__':
     # 测试用例
     import numpy as np
