@@ -51,8 +51,8 @@ def check_yaml_snapshot(conn=None) -> Tuple[bool, str]:
                                       'enable_add_open_rise_check')}
     note = (f"模式={eng.get('backtest_mode')} | 生效: "
             + ' '.join(f'{k}={v}' for k, v in vals.items())
-            + ' | 个股ADX=七态（与大盘共用 regime7_*；首仓=允许买状态且排除震荡；'
-              '加仓=仅明确·多三态且排除震荡；任一明确·空态=清仓+禁买+禁加仓）'
+            + ' | 个股ADX=七态（与大盘共用 regime7_*；首仓/加仓=均仅明确·多·萌芽/明确·多·趋势加强；'
+              '任一明确·空态=清仓+禁买+禁加仓）'
             + f" | dir_mode={rt.get('dir_mode') or 'two_day(默认)'}"
               f" 确认={rt.get('confirm_days')}"
               f" auto_warmup={rt.get('auto_warmup')}"

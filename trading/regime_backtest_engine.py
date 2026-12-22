@@ -647,7 +647,17 @@ class RegimeBacktestEngine(BacktestEngine):
                     self._current_position_ratio(
                         current_date, positions, current_capital),
                     _gate_cfg)
-                logger.info(format_daily_decision_result(current_date, _day_dec))
+                # ★【2026-12-17 用户要求】日级仓位上限日志同步显示当日档位止盈止损参数
+                _sp_txt = ''
+                try:
+                    from trading.regime7_stop_policy import (
+                        daily_stop_policy_text as _sp_text)
+                    _sp_txt = _sp_text(current_date, config, backtest=True)
+                except Exception as _e:
+                    logger.debug(f'【七态·日级决策】附加止盈止损参数失败（忽略）: {_e}')
+                _sp_suffix = f' ｜ 止盈止损参数: {_sp_txt}' if _sp_txt else ''
+                logger.info(format_daily_decision_result(current_date, _day_dec)
+                            + _sp_suffix)
                 _force_clear_today = bool(is_index_position_cap_enabled(_gate_cfg)
                                           and _day_dec.get('enabled', True)
                                           and _day_dec.get('force_clear'))

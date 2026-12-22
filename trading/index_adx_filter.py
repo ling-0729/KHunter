@@ -1640,6 +1640,7 @@ def _regime7_series(index_code: str, params) -> Tuple[List[str], Dict]:
           params.state_confirm_days, params.price_lookback, params.price_band,
           params.ma_period, params.bottom_adx_threshold, params.bottom_ma_band,
           params.bottom_rebound_pct, params.bottom_low_max_age,
+          params.bull_maintain_adx_threshold,
           tuple(sorted(params.position_caps)))
     key = (str(index_code), fp)
     sig = _signature(str(index_code))
@@ -1849,7 +1850,7 @@ def daily_decision_gate(day_decision: Optional[Dict], current_ratio,
 
     口径（设计说明书 §4.7）：
       · 首仓（`is_add=False`）：`allow_buy=True` 且 `current_ratio < position_cap`；
-      · 加仓（`is_add=True`）：仅看当日 `allow_add_today`（★2026-12-17：仅震荡/明确·多三态
+      · 加仓（`is_add=True`）：仅看当日 `allow_add_today`（★2026-12-18：仅多萌芽/多加强
         允许，任一明确·空态禁止，且**不受仓位上限控制**）；
       · 强制清仓日：禁止开新仓与加仓；
       · 未启用 ⇒ 跳过放行；决策缺失/异常 ⇒ 保守拒绝。
@@ -2236,7 +2237,7 @@ def index_position_cap_gate(signal_date, current_ratio,
 
     2026-12-15 用户口径（★2026-12-17 更新：明确·空三态禁用）：
       · 开新仓：七态 allow_buy 且 当前持仓 < 仓位上限；
-      · 加仓（`is_add=True`）：仅震荡/明确·多三态允许（任一明确·空态禁止），且**不受仓位上限控制**；
+      · 加仓（`is_add=True`）：仅明确·多·萌芽/明确·多·趋势加强允许（★2026-12-18），且**不受仓位上限控制**；
       · 缺数据/未启用/上限 0% ⇒ 保守拒绝；
       · 逐日交易链路口径已于 MVP4 改为日级决策 `regime7_daily_decision`，
         本函数保留给兼容调用方与单测。
@@ -2385,7 +2386,7 @@ def _describe_regime7_params(config: Optional[Dict] = None) -> str:
         f"DI确认={r['di_confirm_days']}日 状态确认={r['state_confirm_days']}日 | "
         f"价格窗口={r['price_lookback']}日 ±{r['price_band']:.1%} MA={r['ma_period']} | "
         + ' '.join(cap_bits) +
-        " | 开新仓：允许买状态 ∧ 持仓<上限 | 加仓：仅震荡/明确·多三态允许且不受上限 | "
+        " | 开新仓：仅多萌芽/多加强 ∧ 持仓<上限 | 加仓：仅多萌芽/多加强且不受上限 | "
         "强制清仓：任一明确·空态（萌芽/趋势加强/趋势减弱；停牌/跌停豁免，仅状态持续时重试）"
     )
 

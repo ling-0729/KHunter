@@ -991,95 +991,6 @@
                                     <label for="params-max-daily-buys" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">每日最大买入数</label>
                                     <input type="number" id="params-max-daily-buys" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="20" step="1" value="5" aria-label="每日最大买入数">
                                 </div>
-                                <div>
-                                    <!-- ★★【2026-10-09 用户要求 ✓】**单位统一为「%」** ✗→✓（原为**小数**写法 ✗）
-                                         · 原先填 `0.05` ✗ ⇒ yaml 存 `-6` ✗ ⇒ 两侧来回换算 ⇒
-                                           实测：`-6` 被回填成 `-0.06` ✗ 与 `min="0.01"` ✗ **自相矛盾** ✓；
-                                         · 现统一为「**直接填百分数**」✓ —— 与 yaml ✓ / 数据库 ✓ /
-                                           日志 ✓ / **批量回测页**（`backtest-batch.js:1343` ✓）同口径 ✓；
-                                         · ⚠️ **填正数** ✗✓（程序内部按**负**数存 ⇒ 无需你输入负号 ✓）。 -->
-                                    <label for="params-stop-loss" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">止损比例（%）</label>
-                                    <input type="number" id="params-stop-loss" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" value="6" aria-label="止损比例（%）">
-                                </div>
-                                <div>
-                                    <!-- ★★【2026-10-09 用户要求 ✓】**单位统一为「%」** ✗→✓（同上一格 ✓）
-                                         · 原先填 `0.15` ✗ ⇒ yaml 存 `30`✗ ⇒ 来回换算易错 ✓；
-                                         · 现统一为「**直接填百分数**」✓（与止损 / 移动止损回撤比例一致 ✓）。 -->
-                                    <label for="params-take-profit" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">止盈比例（%）</label>
-                                    <input type="number" id="params-take-profit" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="500" step="1" value="30" aria-label="止盈比例（%）">
-                                </div>
-                                <!-- ★★【2026-10-09 用户要求 ✓】**移动止损「回撤比例」做成参数（前端可设）** ✗→✓
-                                     用户原话 ✓："**将移动止损的比例做成参数，可以在前端设置**" ✓
-                                     · 含义 ✓：移动止损位 = **持仓期最高价 × (1 − 本比例)** ✓
-                                       （⚠️ 仅当最高价收益率 ≥ 触发阈值（代码内 5%）时才启用 ✓，
-                                        否则退回**固定止损** = 买入价 × (1 + 止损比例) ✓）
-                                     · 取值链 ✓（**回测与实盘同一份** ✓）：写进
-                                       `config/backtest_engine_config.yaml` 的 `backtest:` 节 ✓
-                                       ⇒ 回测 `merge_backtest_defaults` 并入 ✓、
-                                         实盘 `strategy_runner._get_backtest_config()` 读出 ✓
-                                     ⚠️ 放**主区** ✗✓（与止损/止盈并列 ✓）—— **不放**
-                                       「高级参数」折叠卡 ✗，否则默认收起 ⇒ 用户"看不到"✗
-                                       （`pool_order` 已踩过同一坑 ✓）
-                                     ⚠️ 控件 id 约定 ✓ = `params-` + 键名（`_`→`-` ✓）
-                                       ⇒ `trailing_drawdown_pct` → `params-trailing-drawdown-pct` ✓
-                                     ⚠️ **单位是 %**（填 `8` = 8%）✗✓ —— 与「止损比例」的小数写法
-                                       不同（那两个是 `0.05` 形态 ✓）；留空 = 走默认 **8** ✓ -->
-                                <!-- ★【2026-11-30 修复 ✓】**移动止损总开关** ✗→✓
-                                     此前该键既不在 yaml / 白名单，也**没有控件** ✗ ⇒ 回测与实盘
-                                     都恒取代码默认 `True`（用户无法关掉移动止损）✗✓。
-                                     · `false` ⇒ **全部退回固定止损**（买入价 × (1 + 止损比例)）✓；
-                                     · 留空 ⇒ **未显式设置** ⇒ 走默认（开启 ✓）。 -->
-                                <div>
-                                    <label for="params-enable-trailing-stop" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">启用移动止损</label>
-                                    <select id="params-enable-trailing-stop" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="启用移动止损">
-                                        <option value="" selected>未显式设置（默认：开启）</option>
-                                        <option value="true">开启（最高收益≥5% 后按最高价回撤止损）</option>
-                                        <option value="false">关闭（只用固定止损 = 买入价 × (1+止损比例)）</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label for="params-trailing-drawdown-pct" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">移动止损回撤比例</label>
-                                    <input type="number" id="params-trailing-drawdown-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=默认 8" aria-label="移动止损回撤比例（%）">
-                                </div>
-                                <!-- ★★【2026-10-10 用户要求 ✓】**移动止损「ADX 分档」** ✗→✓ ★★
-                                     用户原话 ✓："**建议先简化，只根据 adx 分档**" ✓
-                                     · `trailing_mode` ✓：`fixed`（**默认** ✓ = 现状 ✓）
-                                       / `adx_scaled`（按大盘 ADX 三态缩放回撤比例 ✓）；
-                                     · **两档** ✓（2026-10-12 用户要求 ✓："**现有三档，建议简化为 2 档，
-                                       中间设置缓冲带**" ✓ ＋ "**基础移动止损和放宽移动止损，分两种档**" ✓）：
-                                       【基础】= 回撤比例 × **1.0**（= 现状 ✓，**无控件** ✓）
-                                       【放宽】= 回撤比例 × `trailing_adx_k_wide`（默认 1.5 ⇒ 12% ✓）
-                                     · **进入 / 保持** ✓（**无缓冲带** ✗✓；上沿 = 下沿 = `index_cap_high_adx`（25 ✓））：
-                                       进入【放宽】= 现成的强趋势判据（`ADX > 25` **连续 ≥2 天** ∧
-                                         门槛日抬升 ∧ `dir=上升`）✓；
-                                       保持【放宽】= `ADX > 25` ∧（`dir=上升` **∨ 多头**（`+DI > −DI` ✓））✓
-                                       ⇒ ★★【2026-10-12 用户要求 ✓】用户原话 ✓："**不需要 adx<20 的缓冲，
-                                         只要不满足 adx>25，dir=上升 ∨ 多头（+DI > −DI ✓）就收紧**" ✓
-                                         ⇒ **进严、出宽** ✓ = **延续既有状态** ✓（放宽日更多、换挡更少 ✓）；
-                                       ⚠️ 旧控件「**缓冲带下沿（ADX）**」与键 `trailing_adx_wide_exit_adx`
-                                         **已整体删除** ✗（用户上方原话 ✓ ⇒ 不留半开档 ✗）。
-                                     · ⚠️ 控件 id 约定 ✓ = `params-` + 键名（`_`→`-` ✓）
-                                       ⇒ 由 `test_backtest_config_store.py` 强制"有键必有控件" ✓；
-                                     · ⚠️ 单位：倍数是**无量纲** ✓（`1.5` = ×1.5 ✓）；方向口径是**布尔三态** ✓。 -->
-
-                                <div>
-                                    <label for="params-trailing-mode" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">移动止损模式</label>
-                                    <select id="params-trailing-mode" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="移动止损模式">
-                                        <option value="">留空=默认 fixed（现状）</option>
-                                        <option value="fixed">fixed（固定回撤比例）</option>
-                                        <option value="adx_scaled">adx_scaled（两档：基础 / 放宽）</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label for="params-trailing-adx-k-wide" style="font-size:12px; font-weight:600; color:#374151; display:block; margin-bottom:5px;">放宽档倍数（强趋势）</label>
-                                    <input type="number" id="params-trailing-adx-k-wide" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.05" max="5" step="0.05" placeholder="留空=默认 1.5" aria-label="放宽档倍数">
-                                </div>
-                                <div>
-                                    <!-- ★★【2026-12-16 用户要求 ✓】放宽档与大盘七态结合：
-                                         当日七态 = 「明确·多·趋势加强」⇒ 放宽档；旧「保持方向口径」
-                                         控件（`trailing_adx_wide_hold_bull`）已整体删除 ✗ -->
-                                    <span style="font-size:11px; color:#6b7280;">★ 放宽档判据（固定）：当日大盘七态 = 明确·多·趋势加强</span>
-                                </div>
                                 <!-- ★★【2026-10-10 用户要求 ✓】**「加仓标的止损」设置项已整体移除** ✗ ★★
                                      用户原话 ✓："**前端去除加仓标的止损的相关设置，默认为否，不启用**" ✓
                                      · 原先 3 个控件（`params-enable-add-stop` ✓ /
@@ -1173,6 +1084,63 @@
                                 「不开新仓时跳过选股」留空 = <b>未显式设置</b>（走代码默认 <b>开启</b> ✓）—— 要与旧基准对比时请选<b>关闭</b> ✓。
                             </p>
 
+                            <!-- ★★【2026-12-18 用户要求 ✓】止盈止损独立区域（七态五档分组，多萌芽与多加强分开）✗→✓
+                                 · 回测基础参数（初始资金/评分阈值/每日最大买入数/持有天数/回测模式/
+                                   入池模式/排序/加仓开盘限幅/跳过选股）统一在上方主区展示；
+                                 · 止盈止损单独区域：启用移动止损总开关 + 五档 × 3 个百分比：
+                                   多萌芽档（明确·多·萌芽）/ 多加强档（明确·多·趋势加强）/
+                                   震荡档 / 明确·空档 / 多减弱档；
+                                   每档：止盈(%)、固定止损(%)、移动止损回撤(%)；
+                                 · 其余档留空 ⇒ 继承多萌芽档（默认档）；移动触发阈值固定 5%（不可配）；
+                                 · 原宽档规则（trailing_mode / trailing_adx_k_wide）已整体删除；
+                                 · 控件 id 约定 = `params-` + 键名（`_`→`-`）；多萌芽档沿用既有 3 个 id；
+                                 · 固定止损填正数，程序按负数存；分档参数存 JSON（不改数据库）。 -->
+                            <div style="border:1px solid #e5e7eb; border-radius:8px; padding:14px; background:#fafafa; margin-bottom:12px;">
+                                <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px;">
+                                    <div style="font-size:13px; font-weight:600; color:#374151;">止盈止损设置（七态五档 · 止盈 / 固定止损 / 移动止损回撤，单位 %）</div>
+                                    <div style="display:flex; align-items:center; gap:8px;">
+                                        <label for="params-enable-trailing-stop" style="font-size:12px; font-weight:600; color:#374151;">启用移动止损</label>
+                                        <select id="params-enable-trailing-stop" style="width:240px; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" aria-label="启用移动止损">
+                                            <option value="" selected>未显式设置（默认：开启）</option>
+                                            <option value="true">开启（最高收益≥5% 后按最高价回撤止损）</option>
+                                            <option value="false">关闭（只用固定止损 = 买入价 × (1+止损比例)）</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div style="display:grid; grid-template-columns:minmax(180px, 1.4fr) repeat(3, minmax(130px, 1fr)); gap:10px; align-items:end;">
+                                    <div style="font-size:12px; color:#6b7280; font-weight:600;">档位</div>
+                                    <div style="font-size:12px; color:#6b7280; font-weight:600;">止盈（%）</div>
+                                    <div style="font-size:12px; color:#6b7280; font-weight:600;">固定止损（%，填正数）</div>
+                                    <div style="font-size:12px; color:#6b7280; font-weight:600;">移动止损回撤（%）</div>
+                                    <!-- 多萌芽档（默认档，沿用既有 3 键：take_profit / stop_loss / trailing_drawdown_pct） -->
+                                    <div style="font-size:12px; font-weight:600; color:#374151; padding-bottom:6px;">多萌芽档（明确·多·萌芽）</div>
+                                    <input type="number" id="params-take-profit" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="500" step="1" value="30" placeholder="留空=默认 21" aria-label="多萌芽档止盈（%）">
+                                    <input type="number" id="params-stop-loss" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" value="6" placeholder="留空=默认 6" aria-label="多萌芽档固定止损（%）">
+                                    <input type="number" id="params-trailing-drawdown-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=默认 8" aria-label="多萌芽档移动止损回撤（%）">
+                                    <!-- ★2026-12-18 新增：多加强档（与多萌芽分开，独立 3 键存 JSON） -->
+                                    <div style="font-size:12px; font-weight:600; color:#374151; padding-bottom:6px;">多加强档（明确·多·趋势加强）</div>
+                                    <input type="number" id="params-regime7-stop-bull-strong-take-profit" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="500" step="1" placeholder="留空=继承多萌芽" aria-label="多加强档止盈（%）">
+                                    <input type="number" id="params-regime7-stop-bull-strong-stop-loss" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=继承多萌芽" aria-label="多加强档固定止损（%）">
+                                    <input type="number" id="params-regime7-stop-bull-strong-trailing-drawdown-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=继承多萌芽" aria-label="多加强档移动止损回撤（%）">
+                                    <!-- 震荡档 -->
+                                    <div style="font-size:12px; font-weight:600; color:#374151; padding-bottom:6px;">震荡档</div>
+                                    <input type="number" id="params-regime7-stop-range-take-profit" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="500" step="1" placeholder="留空=继承多萌芽" aria-label="震荡档止盈（%）">
+                                    <input type="number" id="params-regime7-stop-range-stop-loss" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=继承多萌芽" aria-label="震荡档固定止损（%）">
+                                    <input type="number" id="params-regime7-stop-range-trailing-drawdown-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=继承多萌芽" aria-label="震荡档移动止损回撤（%）">
+                                    <!-- 明确·空档 -->
+                                    <div style="font-size:12px; font-weight:600; color:#374151; padding-bottom:6px;">明确·空档（萌芽/加强/减弱）</div>
+                                    <input type="number" id="params-regime7-stop-bear-take-profit" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="500" step="1" placeholder="留空=继承多萌芽" aria-label="明确·空档止盈（%）">
+                                    <input type="number" id="params-regime7-stop-bear-stop-loss" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=继承多萌芽" aria-label="明确·空档固定止损（%）">
+                                    <input type="number" id="params-regime7-stop-bear-trailing-drawdown-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=继承多萌芽" aria-label="明确·空档移动止损回撤（%）">
+                                    <!-- 多减弱档 -->
+                                    <div style="font-size:12px; font-weight:600; color:#374151; padding-bottom:6px;">多减弱档（明确·多·趋势减弱）</div>
+                                    <input type="number" id="params-regime7-stop-bull-weak-take-profit" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="1" max="500" step="1" placeholder="留空=继承多萌芽" aria-label="多减弱档止盈（%）">
+                                    <input type="number" id="params-regime7-stop-bull-weak-stop-loss" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=继承多萌芽" aria-label="多减弱档固定止损（%）">
+                                    <input type="number" id="params-regime7-stop-bull-weak-trailing-drawdown-pct" style="width:100%; padding:6px; border:1px solid #d1d5db; border-radius:4px; font-size:12px;" min="0.1" max="50" step="0.1" placeholder="留空=继承多萌芽" aria-label="多减弱档移动止损回撤（%）">
+                                </div>
+                                <div style="font-size:11px; color:#6b7280; margin-top:10px;">★ 移动止损触发阈值固定 5%（最高收益率≥5% 才启用移动止损）；固定止损填正数，后端按负值存储；多萌芽档为默认档，其余各档留空 = 继承多萌芽档生效值；分档参数保存到 config/regime7_stop_config.json（不改数据库）。</div>
+                            </div>
+
                             <!-- ★★【2026-12-15 七态】**高级参数（个股七态闸门 / 七态判定参数 / 仓位上限）** ★★
                              统一口径：留空 = 未显式设置 ⇒ 后端把该键还原为注释（走模式预设/默认值）。
                              个股 ADX 已切换七态（与大盘共用 regime7_* 参数与权限表）；
@@ -1203,8 +1171,8 @@
                                 </div>
                                 <p style="color:#6b7280;font-size:11px;margin:8px 0 0;">
                                     ★ 个股 ADX 判定已改为七态（与大盘共用下方「七态判定参数」与同一张交易权限表）：
-                                    <b>首仓</b> = 允许买状态且排除震荡（明确·多·萌芽 / 明确·多·趋势加强 / 明确·多·趋势减弱）；
-                                    <b>加仓</b> = 仅明确·多三态且排除震荡（★2026-12-17：任一明确·空态禁止加仓；不受仓位上限控制）。
+                                    <b>首仓</b> = 只买多萌芽和多加强（仅 明确·多·萌芽 / 明确·多·趋势加强；其他状态一律不买）；
+                                    <b>加仓</b> = 也只买多萌芽和多加强（仅 明确·多·萌芽 / 明确·多·趋势加强；其他状态禁止加仓；不受仓位上限控制）。
                                     原「ADX 区间 / 档位集合 / MA20 开关与周期」参数已废弃移除。
                                     <b>明确·空任一态</b>（萌芽 / 趋势加强 / 趋势减弱）⇒ 立即清仓（大盘：全部持仓；个股：该个股持仓，停牌/跌停豁免），且禁止买入与加仓。
                                 </p>
@@ -1300,7 +1268,7 @@
                                     状态切换不额外等待确认（默认 1 日；其他规则本身已含连续/两日条件；大盘与个股一致）；判定窗口与均线均含信号日当日（回测信号日 = 执行日前一交易日）。
                                 </p>
                                 <p style="color:#9ca3af;font-size:11px;margin:8px 0 0;">
-                                    ⚠️ 开新仓：允许买状态 ∧ 当前持仓 &lt; 仓位上限（上限 0% ⇒ 空仓也<b>不允许</b>开仓）；加仓：仅震荡/明确·多三态允许且不受上限控制；<b>任一明确·空态 ⇒ 立即强制清仓</b>（停牌/跌停豁免，次日仍为该状态时重试），当日禁止买入与加仓。改完请点下方「保存配置」✓。
+                                    ⚠️ 开新仓：仅<b>明确·多·萌芽 / 明确·多·趋势加强</b>允许买入 ∧ 当前持仓 &lt; 仓位上限（上限 0% ⇒ 空仓也<b>不允许</b>开仓）；加仓：同样仅明确·多·萌芽 / 明确·多·趋势加强允许且不受上限控制；<b>任一明确·空态 ⇒ 立即强制清仓</b>（停牌/跌停豁免，次日仍为该状态时重试），当日禁止买入与加仓。改完请点下方「保存配置」✓。
                                 </p>
                             </details>
 
@@ -2622,10 +2590,8 @@
                 · 接口 ✓：`/api/sector-crowding/latest` ✓；
                 · 前端 ✓：本页卡片 + `dashboard_stats.js` 的 `loadSectorCrowding()` ✓
                   （**改了经典脚本 ⇒ 必须 bump 版本号** ✗✓，见上方统一号规则 ✓） -->
-    <!-- ★【2026-10-10】v=42：回测配置页新增**移动止损「ADX 分档」4 项** ✗→✓
-         （用户："**建议先简化，只根据 adx 分档**" ✓ ⇒ `trailing_mode` 下拉 ✓ +
-           `trailing_adx_k_high/_mid/_low` 三个倍数 ✓；保存/回填两侧接线 ✓；
-           ⚠️ 默认 `fixed` = 现状 ⇒ **零行为变化** ✓）-->
+    <!-- ★【2026-12-18】回测配置页：七态五档分组止损止盈（多萌芽/多加强/震荡/明确·空/多减弱，每档 止盈/固定止损/移动回撤）
+         ⇒ 原「宽档规则 / 移动止损模式 / 放宽档倍数」控件已整体删除 ✓ -->
     <!-- ★【2026-10-10】v=41：回测历史详情**移除重复的「参数总览（当前生效值 · 来源）」卡** ✗→✓
          （用户："**不需要重复展示，请去除**" ✓ ⇒ 连带删净渲染器/加载器/调用点 ✓；
           保留上方「本次回测的参数设置」（该次回测的历史值 ✓）✓；后端 param_overview 保留 ✓）-->

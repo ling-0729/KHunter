@@ -1,6 +1,6 @@
 # 发布文件清单
 
-> **当前版本：1.8.0（2026-11-29）** ｜ 详细变更见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md) ｜ 项目说明见 [`README.md`](README.md)
+> **当前版本：1.10.0（2026-12-22）** ｜ 详细变更见 [`RELEASE_NOTES.md`](RELEASE_NOTES.md) ｜ 项目说明见 [`README.md`](README.md)
 
 ## 需要发布的文件和目录
 
@@ -35,10 +35,12 @@
     （提交前必须还原为脱敏版；历史上 `.gitignore` 相关注释已更新为该口径）
 - `config/config.yaml.template` - 配置模板（结构对齐，脱敏）
 - ★ `config/backtest_engine_config.yaml` - **回测/实盘共用的闸门与卖出参数（yaml 为唯一真源）**
-  - 含：`backtest_mode`、仓位上限（`index_cap_*` / v2.2）、个股 ADX、高位九转、拥挤度停买/卖出、
-    移动止损（`trailing_*`）、加仓止损、持仓过期、池排序（`pool_*`）、成交与滑点、交易日历校验
+  - 含：`backtest_mode`、七态判定参数与七态仓位上限（`regime7_*`）、个股七态闸门、高位九转、拥挤度停买/卖出、
+    多萌芽档止盈/固定止损/移动回撤、加仓止损、持仓过期、池排序（`pool_*`）、成交与滑点、交易日历校验
   - 已核查：**不含**密钥/凭据、**不含**本机绝对路径；运行时按 mtime 失效缓存 ⇒ 改完不必重启
-- `config/regime_router.yaml` - 市场状态路由参数（方向口径 / 确认天数）
+- ★ `config/regime7_stop_config.json` - 七态五档分组止损止盈（非默认四档 12 键：多加强 / 震荡 / 明确·空 / 多减弱；
+  不含密钥；档位键留空 ⇒ 继承多萌芽档；不改数据库）
+- `config/regime_router.yaml` - 市场状态路由参数（七态档位 ⇒ 选股 / 择时 / 仓位系数 / 买入执行方式）
 - `config/strategy_params.yaml` - 策略参数（含「低位企稳策略」节；仍留 12 个已归档策略的参数块，属历史遗留）
 - `config/strategy_order.yaml` - 策略顺序（含历史遗留项，实际执行以注册表为准）
 - `config/strategy_weights.json` - 五维评分权重（含已归档策略残留条目）
@@ -67,17 +69,17 @@
   - `data_fetcher.py` / `technical_analyzer.py` / `fundamental_analyzer.py`
   - `sector_analyzer.py` / `fund_flow_analyzer.py` / `event_analyzer.py` / `report_generator.py`
 
-### 交易相关文件（★ 1.8.0 新增 6 个）
+### 交易相关文件（★ 1.8.0 新增；★ 1.10.0 以 `regime7_stop_policy.py` 替换 `trailing_stop.py`）
 - ★ `trading/td9_filter.py` - 高位九转买入闸门（顶部九转 ≥8，或 3 日内出现完整 9 转 ⇒ 拒买）
-- ★ `trading/trailing_stop.py` - 移动止损（基础档 / 放宽档，回测与实盘共用）
+- ★ `trading/regime7_stop_policy.py` - 七态五档分组止损止盈（多萌芽/多加强分开；每档止盈/固定止损/移动回撤，回测与实盘共用）
 - ★ `trading/add_stop_rule.py` - 加仓标的专属止损（默认关）
 - ★ `trading/market_breadth_filter.py` - 市场广度仓位上限（研究项，默认关，仅接回测）
 - ★ `trading/pool_ranker.py` - 买入池排序（`added_asc` / `added_desc` / `mid_score`）
 - ★ `trading/always_buy_timing.py` - 研究对照：无条件买入（不在前端下拉）
 - `trading/backtest_engine.py` - 回测引擎（闸门链 / 卖出规则族 / 参数快照）
-- `trading/regime_backtest_engine.py` / `trading/regime_router.py` - 自适应回测与市场状态路由
-- `trading/index_adx_filter.py` - 大盘档位 / 仓位上限 / 板块拥挤度停买与卖出
-- `trading/stock_adx_filter.py` / `trading/buy_filter.py` - 个股 ADX 闸门 / K 线前置过滤
+- `trading/regime_backtest_engine.py` / `trading/regime_router.py` - 自适应回测 / 七态档位路由（选股 / 择时 / 仓位系数 / 买入执行方式）
+- `trading/index_adx_filter.py` - 大盘七态档位 / 七态仓位上限 / 板块拥挤度停买与卖出
+- `trading/stock_adx_filter.py` / `trading/buy_filter.py` - 个股七态闸门（与大盘共用 `regime7_*` 与权限表）/ K 线前置过滤
 - `trading/backtest_dao.py` / `trading/backtest_batch_queue.py` - 回测数据访问 / 批量队列
 - `trading/routes.py` - API 路由
 - `trading/khunter_api.py` / `khunter_dao.py` / `khunter_data_processor.py`
@@ -88,7 +90,8 @@
 - `trading/ptrade/khunter_auto_trade.py` - PTrade 实盘下单（当前价+0.3% 委托、市价卖出、±4% 护栏）
 - `trading/low_turtle_strategy.py` / `turtle_strategy.py` / `turtle_plus_strategy.py` - 海龟系
 
-### 工具类文件（★ 1.8.0 新增 2 个）
+### 工具类文件（★ 1.8.0 新增 2 个；★ 1.10.0 新增 `regime7_state.py`）
+- ★ `utils/regime7_state.py` - 市场趋势七态判定状态机（大盘与个股共用唯一实现；纯函数 / 可单测）
 - ★ `utils/sector_crowding.py` - 板块拥挤度（ret20 超额 + **T 之前** 500 日分位，无前视）
 - ★ `utils/backtest_param_overview.py` - 参数总览（生效值 + 来源 + 未落盘键）
 - `utils/trade_date_utils.py` - 交易日历（akshare 权威 / K 线兜底 / 完整性校验）
@@ -197,7 +200,14 @@
 - `*.log` / `*.bak` / `*.swp` / `*.tmp` / `*.zip`
 - `sync_files.py` / `cleanup_khunter.py`
 
-## 数据结构变更（1.8.0）
+## 数据结构变更
+
+### 1.10.0
+- **无新增表 / 列 / 迁移**；`data/DataSql.sql` 仅更新 `backtest_trade.sell_type` 注释
+  （`trailing_stop` 改为按七态五档分组；卖出类型值域不变）。
+- 七态判定结果由 `market_index_adx` / 个股 K 线即时回放计算，不落库。
+
+### 1.8.0
 
 | 表 | 变更 | 说明 |
 |----|------|------|
@@ -222,7 +232,7 @@
 - [x] 页面导航菜单正常工作（自适应回测入口按设计隐藏）
 - [x] 所有 JavaScript 模块正确加载（资源版本 `?v=57`）
 - [x] 首页板块拥挤度卡显示正常（取不到显示 `—`，不编数）
-- [x] 回测配置页新增控件可保存并回填（移动止损 / 池排序 / 规则开关 / 拥挤度阈值）
+- [x] 回测配置页新增控件可保存并回填（七态判定参数 / 七态仓位上限 / 五档止盈止损 / 池排序 / 规则开关 / 拥挤度阈值）
 - [x] 高级参数区"拥挤度阈值填 0 即关闭"生效
 - [x] 所有 API 端点可访问（含 `/api/sector-crowding/latest`）
 
@@ -231,13 +241,13 @@
 - [x] 所有 Python 依赖已列出
 - [x] 策略实现完整（★ **13 个选股策略**；10 个归档在 `strategy/disabled/`）
 - [x] 择时策略完整（8 个正式 + 1 个研究对照 `always_buy`）
-- [x] 闸门链与卖出规则族齐全（九转 / 拥挤度 / 移动止损 / 加仓止损 / 持仓过期）
+- [x] 闸门链与卖出规则族齐全（七态仓位上限 / 个股七态闸门 / 九转 / 拥挤度 / 七态五档止损 / 加仓止损 / 持仓过期 / 明确·空强制清仓）
 - [x] 回测数据闸门 7 项校验与 strict 行为正常
 - [x] 实盘（PTrade）委托价、市价卖出、±4% 护栏、成交确认逻辑正常
 
 ### 文档完整性
-- [x] README.md 版本头、策略清单（13/8+1）、项目结构、升级步骤已同步
-- [x] RELEASE_NOTES.md 新增 1.8.0 段（含兼容性影响与已知遗留）
+- [x] README.md 版本头（1.10.0）、七态体系说明、策略清单（13/8+1）、项目结构、升级步骤已同步
+- [x] RELEASE_NOTES.md 新增 1.10.0 段（含七态规则 / 权限 / 五档止损 / 兼容性影响）
 - [x] RELEASE_FILES.md 新增文件、数据结构变更、凭据红线已同步
 - [x] 策略说明书已核实：`strategy/spec/` 共 18 篇（覆盖部分生效策略与已归档策略），
       ⚠️ **「低位企稳策略」说明书尚未编写**（本次新增策略，列为后续待补，不影响运行）
@@ -246,39 +256,32 @@
 
 ## 发布版本信息
 
-**发布日期**: 2026-11-29
-**版本**: **1.8.0**（上一版 1.7.1 / 2026-10-07，历史版本见 `RELEASE_NOTES.md`）
+**发布日期**: 2026-12-22
+**版本**: **1.10.0**（上一版 1.9.0 / 2026-12-11，历史版本见 `RELEASE_NOTES.md`）
 **状态**: 生产就绪（⚠️ 运行环境要求 **Python 3.10+**，见 README「环境要求」）
 
 ### 版本更新内容
 
-#### 新增策略
-- **选股策略**：低位企稳（低动量 ∧（低位九转 ∨ 第二个底分型）∧ 阳线 + 温和放量）
-- **归档策略**：低波趋势、恐慌反包（移入 `strategy/disabled/`，不再参与选股）
-- **研究对照**：`always_buy`（无条件买入，不在前端下拉，仅用于 A/B 隔离择时）
+#### 市场趋势七态（本次核心）
+- **七态判定**（`utils/regime7_state.py` ▲）：大盘 `000985.CSI` 与个股共用唯一状态机；
+  震荡 / 明确·多·萌芽 / 明确·多·趋势加强 / 明确·多·趋势减弱 / 明确·空·萌芽 / 明确·空·趋势加强 / 明确·空·趋势减弱；
+- **交易权限**（2026-12-18 口径）：仅明确·多·萌芽 / 明确·多·趋势加强允许开新仓与加仓；
+  震荡、多趋势减弱、任一明确·空态一律禁止；任一明确·空态 ⇒ 立即强制清仓（大盘与个股同口径）；
+- **七态仓位上限**：`regime7_cap_*` 逐档配置（替换旧 v2.2 规则1/2/3）；加仓不受仓位上限控制；
+- **个股七态闸门**：与大盘共用 `regime7_*` 判定参数与权限表；个股「震荡」排除；个股明确·空立即清仓；
+- **七态五档分组止损止盈**（`trading/regime7_stop_policy.py` ▲）：多萌芽（默认）/ 多加强 / 震荡 / 明确·空 / 多减弱；
+  每档止盈 + 固定止损 + 移动回撤；非默认四档 12 键存 `config/regime7_stop_config.json`（不改数据库）；
+  移动触发阈值固定 5%；固定与移动同时生效取更紧；旧宽档规则 `trailing_stop.py` 已删除；
+- **自适应路由与实盘同步**：`regime_router.py` 按七态档位判档；回测 / 实盘 / PTrade 自动下单 / 前端配置页全链路同步。
 
-#### 新增功能模块
-- **买入闸门链**：高位九转（`td9_filter`）、板块拥挤度停买（`index_adx_filter`）、市场广度上限（`market_breadth_filter`）
-- **卖出规则族**：移动止损两档（`trailing_stop`）、加仓标的专属止损（`add_stop_rule`）、板块拥挤度卖出
-- **买入池排序**：`pool_ranker`（K2 `mid_score`）
-- **板块拥挤度指标**：`utils/sector_crowding.py` + `market_index_adx` 4 列
-- **可解释性**：回测参数快照、参数总览（`utils/backtest_param_overview.py`）
-- **研究工具**：`tools/exit_param_walkforward.py`（出场参数防过拟合）
+#### 新增 / 删除文件
+- ▲ 新增 `utils/regime7_state.py`、`trading/regime7_stop_policy.py`、`config/regime7_stop_config.json`
+- ✗ 删除 `trading/trailing_stop.py`（功能并入七态五档分组）
 
-#### 新增文件
-- `strategy/low_stabilize_strategy.py`
-- `strategy/disabled/low_vol_trend_strategy.py`、`strategy/disabled/panic_reversal_strategy.py`
-- `trading/td9_filter.py`、`trading/trailing_stop.py`、`trading/add_stop_rule.py`
-- `trading/market_breadth_filter.py`、`trading/pool_ranker.py`、`trading/always_buy_timing.py`
-- `utils/sector_crowding.py`、`utils/backtest_param_overview.py`
-- `tools/exit_param_walkforward.py`
+#### 兼容性影响
+- 仓位上限 / 个股买入闸门口径变更 ⇒ 历史回测结果不可直接与 1.9.0 及更早对比（需重跑基线）；
+- 旧配置键 `index_cap_*` / 旧个股 ADX 入场键 / `trailing_mode` / `trailing_adx_k_wide` 不再生效；
+- 无需数据库迁移；`config/regime7_stop_config.json` 为用户本地分档参数，部署时请保留或在前端重设。
 
-#### 数据与接口
-- 新增 `GET /api/sector-crowding/latest`
-- `GET /api/trading/backtest/configs` 新增 `param_overview` 字段
-- `GET /api/market-index-adx/trend` 回传实际 `index_code`
-
-#### 文档更新
-- `README.md`：版本头 / 亮点 / 升级必做 / 策略清单（13 + 8+1）/ 项目结构 / 配置说明 / Web 功能
-- `RELEASE_NOTES.md`：新增 1.8.0 完整说明（含 12 条兼容性影响与 5 条已知遗留）
-- `RELEASE_FILES.md`：新增文件、数据结构变更、凭据红线、检查清单
+#### 历史版本（1.9.0 / 1.8.0）
+- 详见 `RELEASE_NOTES.md` 对应章节；1.9.0 的 PTrade 反馈文件口径 / 跨年冷却 / 止损可配仍保留。

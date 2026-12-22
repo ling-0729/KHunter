@@ -181,6 +181,21 @@ def get_backtest_configs():
         except Exception as _e:
             logger.debug(f'yaml 回测配置覆盖失败（继续用 DB 值 ✓）: {_e}')
 
+        # ★【2026-12-18】七态五档分组止损止盈（非默认档 12 键）：存 JSON 文件
+        #   （不改数据库 / 不写 yaml）⇒ 合并进返回视图供前端回填 ✓
+        try:
+            from trading.regime7_stop_policy import (
+                load_stop_config as _load_sp_cfg)
+            _j = _load_sp_cfg() or {}
+            if _j:
+                if configs:
+                    for _c in configs:
+                        _c.update(_j)
+                else:
+                    configs = [dict(_j)]
+        except Exception as _e:
+            logger.debug(f'JSON 分档止损配置合并失败（继续用 yaml/DB 值 ✓）: {_e}')
+
         # ★★【2026-10-10 用户要求 ✓】**附带「条目式参数总览」** ✗→✓ ★★
         #   用户原话 ✓①："**参数保存，展示不对**" ✓；②："我希望**按条目式清楚展示
         #     各个参数的情况**。现在有点混乱" ✓。
@@ -741,6 +756,24 @@ def create_backtest_config():
                 'data': None
             }), 500
 
+        # ★【2026-12-18】七态五档分组止损止盈（非默认档 12 键）⇒ 写入 JSON 文件
+        #   （不改数据库 / 不写 yaml；未提交这 12 键时自动跳过）
+        _sp_info = {}
+        try:
+            from trading.regime7_stop_policy import (
+                save_group_stop_config as _save_sp_cfg)
+            _sp_info = _save_sp_cfg(data) or {}
+        except Exception as _e:
+            _sp_info = {'ok': False, 'error': f'{type(_e).__name__}: {_e}'}
+        if _sp_info.get('ok') is False:
+            _sp_err = _sp_info.get('error') or '未知错误'
+            logger.error(f'【回测参数】分档止损止盈 JSON 写入失败 ✗：{_sp_err}')
+            return jsonify({
+                'success': False,
+                'message': f'分档止损止盈 JSON 保存失败：{_sp_err}',
+                'data': None
+            }), 500
+
         # 调用DAO保存配置
         config_id = backtest_dao.save_config(data)
         
@@ -823,6 +856,23 @@ def update_backtest_config(config_id):
                         f'（DB 镜像={_store_info.get("db_ok")} ✓）')
         except Exception as _e:
             logger.warning(f'写入 yaml 失败 ✗（DB 仍会写 ✓）: {_e}')
+
+        # ★【2026-12-18】七态五档分组止损止盈（非默认档 12 键）⇒ 写入 JSON 文件
+        _sp_info = {}
+        try:
+            from trading.regime7_stop_policy import (
+                save_group_stop_config as _save_sp_cfg)
+            _sp_info = _save_sp_cfg(data) or {}
+        except Exception as _e:
+            _sp_info = {'ok': False, 'error': f'{type(_e).__name__}: {_e}'}
+        if _sp_info.get('ok') is False:
+            _sp_err = _sp_info.get('error') or '未知错误'
+            logger.error(f'【回测参数】分档止损止盈 JSON 写入失败 ✗：{_sp_err}')
+            return jsonify({
+                'success': False,
+                'message': f'分档止损止盈 JSON 保存失败：{_sp_err}',
+                'data': None
+            }), 500
 
         # 调用DAO更新配置
         success = backtest_dao.update_config(config_id, data)

@@ -5,10 +5,10 @@
   · 数据源：`stock_kline` 全历史 `(date, adx, plus_di, minus_di, close)`
     （df 里若带齐四列则直接用；否则回落 `utils.stock_adx.fetch_adx_di_rows`）。
   · 判定：`utils/regime7_state.py::build_series`（唯一实现，禁止另写阈值/状态机）。
-  · 首仓（开新仓）：个股七态 ∈ 允许买入状态，且**排除「震荡」**
-    （仅 明确·多·萌芽 / 明确·多·趋势加强 / 明确·多·趋势减弱 放行）。
-  · 加仓：★2026-12-17 用户要求：任一「明确·空」态（萌芽/趋势加强/趋势减弱）
-    **一律禁止加仓**，且**排除「震荡」**（不受仓位上限控制）。
+  · 首仓（开新仓）：★2026-12-18 用户要求：个股只买多萌芽和多加强
+    （仅 明确·多·萌芽 / 明确·多·趋势加强 放行；震荡/多趋势减弱/空态均拒绝）。
+  · 加仓：★2026-12-18 用户要求：也只允许多萌芽和多加强
+    （仅 明确·多·萌芽 / 明确·多·趋势加强 放行；震荡/多趋势减弱/空态均拒绝）。
   · ★2026-12-17 用户要求："个股adx过滤时，不选择震荡" ⇒ 震荡（首仓/加仓）一律拒绝；
     个股七态与大盘七态共用同一套判定规则/参数（`build_series` + `resolve_regime7_rules`）；
     该排除仅在个股层；大盘「震荡」默认仓位上限 0%（前端可设置）。
@@ -48,8 +48,8 @@ def stock_gate_allowed(snap, is_add: bool = False):
 
     口径：
       · 七态 = 震荡 ⇒ 首仓/加仓一律拒绝（大盘层权限不受影响）；
-      · 其余：首仓按 `snap.allow_buy`（允许买状态），加仓按 `snap.allow_add`
-        （★2026-12-17：仅明确·多三态允许；任一明确·空态禁止）。
+      · 首仓：按 `snap.allow_buy`（★2026-12-18：仅多萌芽/多趋势加强允许买入）；
+      · 加仓：按 `snap.allow_add`（★2026-12-18：同样仅多萌芽/多趋势加强允许）。
 
     Returns:
         (allowed: bool, deny_code: str)
@@ -60,6 +60,9 @@ def stock_gate_allowed(snap, is_add: bool = False):
         return False, 'excluded_range'
     allowed = (bool(getattr(snap, 'allow_add', False)) if is_add
                else bool(getattr(snap, 'allow_buy', False)))
+    if not is_add and not allowed:
+        # ★【2026-12-18 用户要求】首仓只允许多萌芽/多趋势加强
+        return False, 'buy_state_disallowed'
     return allowed, ''
 
 
@@ -299,20 +302,44 @@ def _regime7_stock_gate(df: pd.DataFrame, stock_code: str,
         res = _snapshot_to_result(snap, False, reason, today,
                                   signal_date or '', source)
         return res
-    # ⑦ 权限判定：首仓=允许买状态；加仓=仅明确·多三态允许（任一明确·空态禁止）；
-    #   ★2026-12-17 用户要求：个股 ADX 过滤不选择「震荡」（首仓/加仓均排除）
+    # ⑦ 权限判定：首仓/加仓均仅允许多萌芽/多趋势加强（★2026-12-18 用户要求）；
+    #   震荡/多趋势减弱/任一明确·空态一律禁止买入与加仓
     who = '加仓' if is_add else '开新仓'
     allowed, deny_code = stock_gate_allowed(snap, is_add)
     if deny_code == 'excluded_range':
         allowed = False
         reason = (f'个股七态={snap.state} ⇒ {who}禁止'
                   f'（个股ADX过滤不选择震荡；{snap.basis}）')
+    elif deny_code == 'buy_state_disallowed':
+        allowed = False
+        reason = (f'个股七态={snap.state} ⇒ {who}禁止'
+                  f'（买入仅允许明确·多·萌芽/明确·多·趋势加强；{snap.basis}）')
     elif allowed:
         reason = f'个股七态={snap.state} ⇒ {who}允许（{snap.basis}）'
     else:
         reason = f'个股七态={snap.state} ⇒ {who}禁止（{snap.basis}）'
     return _snapshot_to_result(snap, allowed, reason, today,
                                signal_date or '', source)
+
+
+def format_regime7_brief(info: Optional[Dict]) -> str:
+    """个股七态判定摘要（供卖出/无卖出判据日志展示）
+
+    info 为 `stock_regime7_state()` 的返回值（可为 None）；
+    明确展示 状态 / 状态日 / ADX / ADX方向 / 是否触发强制清仓（或判定不可用原因）。
+    """
+    if not info:
+        return '未判定'
+    if info.get('error'):
+        return f'判定不可用（{info.get("error")}）'
+    state = str(info.get('state') or '-')
+    sd = str(info.get('state_date') or '-')
+    adx = info.get('adx')
+    adx_txt = '-' if adx is None else f'{float(adx):.2f}'
+    adx_dir = str(info.get('adx_dir') or '-')
+    verdict = '空态强制清仓' if info.get('force_clear') else '非空态不触发清仓'
+    return (f'{state}（状态日={sd}, ADX={adx_txt}, ADX方向={adx_dir}）'
+            f' ⇒ {verdict}')
 
 
 def format_gate_result(gate: Dict) -> str:
@@ -480,7 +507,7 @@ def add_entry_gate(df: pd.DataFrame, stock_code: str = '',
                    config: Optional[Dict] = None,
                    signal_date: Optional[str] = None,
                    use_db: bool = True) -> Dict:
-    """加仓总闸门 = 规则2（开盘涨跌幅 ±4%）+ 个股七态（仅明确·多三态允许）"""
+    """加仓总闸门 = 规则2（开盘涨跌幅 ±4%）+ 个股七态（仅多萌芽/多加强允许）"""
     g2 = add_open_rise_gate(df, stock_code, config)
     if not g2['passed']:
         base = _empty_result(False, f'加仓-规则2-{g2["reason"]}',
@@ -530,6 +557,6 @@ def describe_adx_params(config: Optional[Dict] = None) -> str:
     except Exception:
         pass
     # ④ 个股层权限口径：排除震荡 + 明确·空三态禁买/禁加仓（★2026-12-17 用户要求）
-    parts.append('首仓=允许买状态且排除震荡(多·萌芽/多·趋势加强/多·趋势减弱)；'
-                 '加仓=仅明确·多三态且排除震荡（任一明确·空态禁止加仓；不受仓位上限控制）')
+    parts.append('首仓/加仓=均仅明确·多·萌芽/明确·多·趋势加强允许（★2026-12-18 用户要求；'
+                 '震荡/多趋势减弱/任一明确·空态禁止；加仓不受仓位上限控制）')
     return ' | '.join(parts)

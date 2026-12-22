@@ -1,0 +1,14 @@
+{
+  "regime7_stop_bear_stop_loss": -0.0,
+  "regime7_stop_bear_take_profit": 10.0,
+  "regime7_stop_bear_trailing_drawdown_pct": 3.0,
+  "regime7_stop_bull_strong_stop_loss": -8.0,
+  "regime7_stop_bull_strong_take_profit": 60.0,
+  "regime7_stop_bull_strong_trailing_drawdown_pct": 12.0,
+  "regime7_stop_bull_weak_stop_loss": -3.0,
+  "regime7_stop_bull_weak_take_profit": 60.0,
+  "regime7_stop_bull_weak_trailing_drawdown_pct": 8.0,
+  "regime7_stop_range_stop_loss": -3.0,
+  "regime7_stop_range_take_profit": 25.0,
+  "regime7_stop_range_trailing_drawdown_pct": 5.0
+}

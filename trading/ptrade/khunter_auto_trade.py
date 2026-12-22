@@ -33,8 +33,11 @@ KHunter 自动交易策略 (PTrade 云端部署脚本)
   ⚠️ **首仓仍双向 ±4%** ✓（追高/杀跌护栏不放松 ✗✓）。
     ⚠️ 以**当前价**为基准 ✓ ⇒ T+1 **高开**时委托价随市价同步抬高 ✓ ⇒ **不会挂着不成交** ✓；
       取不到当前价（行情缺失 ✓）⇒ 退回**信号价**做基准 ✓（绝不编价 ✗）
-  - ★ 卖出 = **市价单** ✓（2026-10-08 晚 用户口径 ✓："**卖出仍然为市价单**" ✓）
-    ⚠️ 按当时对手价/最新价撮合 ⇒ 语义即"按当前价" ✓；**不套信号价** ✗、**不套滑点** ✗
+  - ★ 卖出 = **清仓市价单**（2026-12-21 简化口径）：
+    · 所有卖出信号统一按清仓处理 ⇒ 忽略 CSV 的 `order_volume`，取 PTrade 当前可卖持仓 `enable_amount` 全部卖出；
+    · 按市价单下单（`order(symbol, -volume)`），按当时对手价/最新价撮合 ⇒ 语义即"按当前价"；
+    · 不套信号价 ✗、不套滑点 ✗；持仓因送转除权变化由 PTrade 实时持仓自动吸收；
+  - ★ 买入信号暂不做除权特殊处理（除权日市价低于信号价超过 4% 时由下方双向 ±4% 护栏自然跳过）
   - 资金三档处理:
     ① 可用资金 < 2000元 → 直接跳过（不足最小买入金额）
     ② 2000元 ≤ 可用资金 < 需要金额 → 按可用资金降级买入（100股取整）
@@ -725,8 +728,6 @@ def process_khunter_signals(context, today_str):
             # ★【2026-10-08 加固 ✓】方向**只认 buy/sell** ✗→✓（`''` ⇒ 下方 else 分支告警 ✓）
             raw_side = row['side']                 # 原值留档 ✓（告警里要打出来 ✓）
             side = _normalize_side(raw_side)
-            volume = int(row['order_volume'])
-            price = float(row['order_price'])
             src = row.get('_source_type', 'etf')  # 信号来源: etf/stock
             # ★【2026-10-08 用户口径 ✓】`trade_type` ✓：`'add'` = **加仓** ✓
             #   （老信号文件无此列 ⇒ `''` ⇒ 按**首仓** ✓ 向后兼容 ✓）
@@ -742,9 +743,18 @@ def process_khunter_signals(context, today_str):
             continue
 
         if side == 'sell':
-            sell_signals.append((idx, signal_id, symbol, volume, src))
+            # 卖出统一按清仓处理：忽略 CSV 旧股数/旧价格，阶段二按 PTrade 可卖持仓全部卖出
+            sell_signals.append((idx, signal_id, symbol, 0, src))
             sell_source_count[src] = sell_source_count.get(src, 0) + 1
         elif side == 'buy':
+            # 买入侧本次不做除权特殊处理，仍按 CSV 的 order_volume/order_price 解析
+            try:
+                volume = int(row['order_volume'])
+                price = float(row['order_price'])
+            except (KeyError, ValueError, TypeError) as e:
+                log.error(f"[KHunter] 信号行#{idx} 买入数据解析失败: {e}，跳过该信号")
+                parse_skip_count += 1
+                continue
             # 跳过无效信号: volume <= 0 或 price <= 0 无实际交易意义
             if volume <= 0 or price <= 0:
                 log.warning(f"[KHunter] {symbol} 买入信号无效 "
@@ -780,14 +790,26 @@ def process_khunter_signals(context, today_str):
     sell_skip_count = 0
     sell_orders = []  # (signal_id, order_id, symbol, volume) - 用于后续等待成交
 
+    sold_symbols = set()  # 已提交清仓的股票集合，避免同一股票多条卖出信号重复委托
     for idx, signal_id, symbol, volume, src in sell_signals:
-        # 检查持仓数量
-        pos = get_position(symbol)
-        if pos is None or pos.enable_amount < volume:
-            available = pos.enable_amount if pos else 0
-            log.warning(f"[KHunter] {symbol} 持仓不足，可用 {available}，需要 {volume}")
+        # 同一股票存在多条卖出信号时只处理一次（清仓只需卖光当前可卖持仓）
+        if symbol in sold_symbols:
+            log.info(f"[KHunter] {symbol} 重复卖出信号（signal_id={signal_id}），已清仓跳过")
             sell_skip_count += 1
             continue
+        # 所有卖出信号按清仓处理：忽略 CSV 的 order_volume，直接取 PTrade 当前可卖持仓
+        pos = get_position(symbol)
+        volume = int(getattr(pos, 'enable_amount', 0) or 0) if pos is not None else 0
+        if volume <= 0:
+            log.warning(f"[KHunter] {symbol} 无可卖持仓（enable_amount=0），"
+                        f"跳过清仓卖出 signal_id={signal_id}")
+            sell_skip_count += 1
+            continue
+        # 存在 T+1 冻结等不可卖股数时，按可卖数量全部卖出并提示差异
+        total_amount = int(getattr(pos, 'amount', volume) or volume)
+        if total_amount > volume:
+            log.warning(f"[KHunter] {symbol} 总持仓 {total_amount} 股，"
+                        f"可卖 {volume} 股（不可卖 {total_amount - volume} 股），按可卖数量清仓")
 
         # ★★【2026-10-08 晚 用户口径 ✓（定稿 ✓）】**卖出 = 市价单** ✗→✓ ★★
         #   用户原话 ✓："**卖出仍然为市价单**" ✓
@@ -811,7 +833,8 @@ def process_khunter_signals(context, today_str):
         }
         sell_orders.append((signal_id, order_id, symbol, volume))
         sell_count += 1
-        log.info(f"[KHunter] 卖出委托[{src}]: {symbol} {volume}股 order_id={order_id}")
+        sold_symbols.add(symbol)
+        log.info(f"[KHunter] 清仓卖出委托[{src}]: {symbol} {volume}股 order_id={order_id}")
 
     log.info(f"[KHunter] 卖出阶段完成: 提交{sell_count}条, 跳过{sell_skip_count}条")
 

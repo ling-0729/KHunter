@@ -350,31 +350,49 @@ async function saveBacktestParams() {
             params.enable_trailing_stop = _ev === '' ? null : (_ev === 'true');
         }
 
-        // ★★【2026-10-10 用户要求 ✓】**移动止损「ADX 分档」4 键保存侧接线** ✗→✓ ★★
-        //   用户原话 ✓："**建议先简化，只根据 adx 分档**" ✓
-        //   · `trailing_mode` ✓：**下拉**（`''` ⇒ 发 null ⇒ 后端还原为注释 ⇒ 走默认
-        //     `fixed` ✓）；取值 `fixed` / `adx_scaled` ✓（字符串**原样**写 yaml ✓）；
-        //   · 三态倍数 ✓：与上面同一条口径 ✗✓ —— **留空发 null** ✓、
-        //     **绝不把空值变成 0** ✗✓（`0` ⇒ 止损贴着最高价 ⇒ 语义全变 ✗）。
-        const _trailingModeSel = document.getElementById('params-trailing-mode');
-        if (_trailingModeSel) {
-            const _mv = String(_trailingModeSel.value || '').trim();
-            params.trailing_mode = _mv === '' ? null : _mv;
-        }
-        // ⚠️⚠️ **必须字面量逐个写** ✗✓ —— 守卫 `test_backtest_config_store.py::
-        //   TestExtraKeysAllHaveFrontendControls` 要求 `params.<键> = ` 以**字面量**出现 ✓
-        //   ⇒ 用 `params[_k] =`（动态键）会**看不见** ✗ ⇒ 当场红 ✓（本项目已踩过一次 ✓）。
-        //   ★ 2026-10-12 ✓：三档简化为**两档** ✓ ⇒ 只留 2 个键 ✓
-        //     （【基础】档固定 ×1.0 ✓ ⇒ **无键** ✓）。
-        const _tsKWide = document.getElementById('params-trailing-adx-k-wide');
-        if (_tsKWide) {
-            const _t1 = (_tsKWide.value === null || _tsKWide.value === undefined)
-                ? '' : String(_tsKWide.value).trim();
-            const _n1 = _t1 === '' ? NaN : Number(_t1);
-            params.trailing_adx_k_wide = Number.isFinite(_n1) ? _n1 : null;
-        }
-        // ★★【2026-12-16 用户要求 ✓】放宽档已与大盘七态结合（固定判据：明确·多·趋势加强）
-        //   ⇒ 旧键 `trailing_adx_wide_hold_bull` 整体删除，无控件可读 ✓。
+        // ★★【2026-12-18 用户要求 ✓】七态五档分组止损止盈（非默认档 12 键）保存侧接线
+        //   · 多萌芽档沿用既有 3 键（take_profit/stop_loss/trailing_drawdown_pct）；
+        //   · 多加强档（regime7_stop_bull_strong_*）与多萌芽分开，独立 3 键；
+        //   · 每档 3 项：止盈 / 固定止损 / 移动止损回撤（%）；留空发 null ⇒ 继承多萌芽档；
+        //   · 固定止损控件填正数 ⇒ 落库取负（`-Math.abs`）；
+        //   · 原宽档两键（`trailing_mode` / `trailing_adx_k_wide`）已整体删除 ✓。
+        //   ⚠️ 键必须**字面量逐个写**（`params.<键> =`），供白名单/前端接线校验识别。
+        const _spNum = (id) => {
+            const el = document.getElementById(id);
+            if (!el) return null;
+            const t = (el.value === null || el.value === undefined)
+                ? '' : String(el.value).trim();
+            const n = t === '' ? NaN : Number(t);
+            return Number.isFinite(n) ? n : null;
+        };
+        const _spNeg = (id) => {
+            const n = _spNum(id);
+            return n === null ? null : -Math.abs(n);
+        };
+        params.regime7_stop_bull_strong_take_profit =
+            _spNum('params-regime7-stop-bull-strong-take-profit');
+        params.regime7_stop_bull_strong_stop_loss =
+            _spNeg('params-regime7-stop-bull-strong-stop-loss');
+        params.regime7_stop_bull_strong_trailing_drawdown_pct =
+            _spNum('params-regime7-stop-bull-strong-trailing-drawdown-pct');
+        params.regime7_stop_range_take_profit =
+            _spNum('params-regime7-stop-range-take-profit');
+        params.regime7_stop_range_stop_loss =
+            _spNeg('params-regime7-stop-range-stop-loss');
+        params.regime7_stop_range_trailing_drawdown_pct =
+            _spNum('params-regime7-stop-range-trailing-drawdown-pct');
+        params.regime7_stop_bear_take_profit =
+            _spNum('params-regime7-stop-bear-take-profit');
+        params.regime7_stop_bear_stop_loss =
+            _spNeg('params-regime7-stop-bear-stop-loss');
+        params.regime7_stop_bear_trailing_drawdown_pct =
+            _spNum('params-regime7-stop-bear-trailing-drawdown-pct');
+        params.regime7_stop_bull_weak_take_profit =
+            _spNum('params-regime7-stop-bull-weak-take-profit');
+        params.regime7_stop_bull_weak_stop_loss =
+            _spNeg('params-regime7-stop-bull-weak-stop-loss');
+        params.regime7_stop_bull_weak_trailing_drawdown_pct =
+            _spNum('params-regime7-stop-bull-weak-trailing-drawdown-pct');
 
         // ★★【2026-10-10 用户要求 ✓】**加仓标的止损（3 键）：保存侧接线已移除** ✗ ★★
         //   用户原话 ✓："**前端去除加仓标的止损的相关设置，默认为否，不启用**" ✓
@@ -615,25 +633,42 @@ async function loadBacktestParams() {
                 _etsEl.value = (_ets === true) ? 'true' : (_ets === false ? 'false' : '');
             }
 
-            // ★★【2026-10-10 用户要求 ✓】**移动止损「ADX 分档」4 键回填** ✗→✓ ★★
-            //   ⚠️ 与保存侧**同一批 id** ✓（历史踩过"存/回填 id 不一致 ⇒ 看着没保存"✗）；
-            //   ⚠️ 缺键 / `null` ⇒ 回填**空** ✓（= "未配置" ⇒ 走默认 `fixed` ✓）——
-            //      **不要**把空值写成 `fixed` ✗，那会把"留空"这个语义抹掉 ✗。
-            //   ⚠️ 变量名与保存侧**刻意不同** ✗✓（防同一作用域重复 `const` ⇒ 整模块语法错 ✗）。
-            const _tsModeSel = document.getElementById('params-trailing-mode');
-            if (_tsModeSel) {
-                const _tsMode = params.trailing_mode;
-                _tsModeSel.value = (typeof _tsMode === 'string') ? _tsMode : '';
-            }
-            // ⚠️ 同样**字面量逐个写** ✗✓（守卫两侧都看 ✓；动态键 `params[_k]` 会被判"没接线"✗）
-            //   ★ 2026-10-12 ✓：两档 ⇒ 只回填 2 个键 ✓（缺键/null ⇒ 回填空 ✓ = 未配置 ✓）。
-            const _tsKWideEl = document.getElementById('params-trailing-adx-k-wide');
-            if (_tsKWideEl) {
-                const _tsV1 = params.trailing_adx_k_wide;
-                _tsKWideEl.value =
-                    (typeof _tsV1 === 'number' && Number.isFinite(_tsV1)) ? _tsV1 : '';
-            }
-            // ★【2026-12-16 ✓】旧 `trailing_adx_wide_hold_bull` 回填块已删（键整体删除 ✓）。
+            // ★★【2026-12-18 用户要求 ✓】七态五档分组止损止盈（非默认档 12 键）回填
+            //   ⚠️ 与保存侧**同一批 id**；缺键 / `null` ⇒ 回填**空**（= 继承多萌芽档）；
+            //   ⚠️ 固定止损落库为负 ⇒ 控件回填取绝对值（正数）。
+            const _spFill = (id, raw, abs) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                if (typeof raw === 'number' && Number.isFinite(raw)) {
+                    el.value = abs ? Math.abs(raw) : raw;
+                } else {
+                    el.value = '';
+                }
+            };
+            _spFill('params-regime7-stop-bull-strong-take-profit',
+                params.regime7_stop_bull_strong_take_profit, false);
+            _spFill('params-regime7-stop-bull-strong-stop-loss',
+                params.regime7_stop_bull_strong_stop_loss, true);
+            _spFill('params-regime7-stop-bull-strong-trailing-drawdown-pct',
+                params.regime7_stop_bull_strong_trailing_drawdown_pct, false);
+            _spFill('params-regime7-stop-range-take-profit',
+                params.regime7_stop_range_take_profit, false);
+            _spFill('params-regime7-stop-range-stop-loss',
+                params.regime7_stop_range_stop_loss, true);
+            _spFill('params-regime7-stop-range-trailing-drawdown-pct',
+                params.regime7_stop_range_trailing_drawdown_pct, false);
+            _spFill('params-regime7-stop-bear-take-profit',
+                params.regime7_stop_bear_take_profit, false);
+            _spFill('params-regime7-stop-bear-stop-loss',
+                params.regime7_stop_bear_stop_loss, true);
+            _spFill('params-regime7-stop-bear-trailing-drawdown-pct',
+                params.regime7_stop_bear_trailing_drawdown_pct, false);
+            _spFill('params-regime7-stop-bull-weak-take-profit',
+                params.regime7_stop_bull_weak_take_profit, false);
+            _spFill('params-regime7-stop-bull-weak-stop-loss',
+                params.regime7_stop_bull_weak_stop_loss, true);
+            _spFill('params-regime7-stop-bull-weak-trailing-drawdown-pct',
+                params.regime7_stop_bull_weak_trailing_drawdown_pct, false);
 
             // ★★【2026-10-10 用户要求 ✓】**加仓标的止损（3 键）：回填侧接线已移除** ✗ ★★
             //   用户原话 ✓："**前端去除加仓标的止损的相关设置，默认为否，不启用**" ✓

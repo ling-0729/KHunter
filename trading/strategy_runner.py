@@ -1071,14 +1071,39 @@ class StrategyRunner:
             logger.debug(f'注入"实盘信号日当天"口径失败（保持前一根 ✓）：{_e}')
         return dict(cfg or {})
 
+    @staticmethod
+    def _day_buy_cap_gate(day_decision: Dict) -> Dict:
+        """★【2026-12-21 用户口径简化】实盘买入信号只看**当日仓位上限是否 > 0**。
+
+        · 不比较当前持仓比例（卖出的持仓、买入失败等执行日变化不再影响本判断）；
+        · 不再区分首仓/加仓，也不再用 `allow_buy / allow_add / force_clear` 逐票拦截；
+        · 未启用（`enabled=False`）⇒ 按原逻辑放行；上限缺失/非法 ⇒ 按 0 处理（不放行）。
+        返回：`{'enabled', 'cap', 'state', 'passed'}`，仅消费当日已判定的决策，不重判七态。
+        """
+        d = day_decision or {}
+        enabled = bool(d.get('enabled', True))
+        raw_cap = d.get('position_cap')
+        if raw_cap is None:
+            raw_cap = d.get('cap')
+        try:
+            cap_val = float(raw_cap or 0.0)
+        except (TypeError, ValueError):
+            cap_val = 0.0
+        if cap_val != cap_val:  # NaN
+            cap_val = 0.0
+        passed = (not enabled) or (cap_val > 0)
+        return {'enabled': enabled, 'cap': cap_val,
+                'state': str(d.get('state') or '-'), 'passed': passed}
+
     def _build_daily_regime7_decision(self, trade_date: str, config: Dict = None):
         """★★【2026-12-16 七态 MVP4】**实盘日级七态决策**（每日只判一次，卖出/买入共用）
 
         口径（设计说明书 §4.7 / §6.3）：
           · 信号日 = T（盘后判定）⇒ 实盘时点注入 `index_cap_use_signal_day=True`
             （尊重 yaml 显式值，走唯一助手 `_inject_live_signal_day` ✓）；
-          · `position_cap / allow_buy / allow_add / force_clear` 当日固定，
-            后续买入循环直接消费，不再逐票调用 `index_position_cap_gate`；
+          · 2026-12-21 简化：买入信号层只检查当日 `position_cap > 0` 是否成立，
+            不再按当前持仓比例 / allow_buy / allow_add 逐票拦截；卖出侧仍使用
+            `force_clear` 等信息生成强制清仓信号；
           · 仓位比例分母沿用 PTrade 权威总资产口径（`_current_position_ratio_for_cap` ✓）。
 
         Returns:
@@ -1104,7 +1129,16 @@ class StrategyRunner:
             #   总开关关闭时也照常展示七态/仓位上限（仅闸门不生效 ✓）。
             ratio = self._current_position_ratio_for_cap()
             day = regime7_daily_decision(trade_date, ratio, cfg)
-            logger.info(format_daily_decision_result(trade_date, day))
+            # ★【2026-12-17 用户要求】日级仓位上限日志同步显示当日档位止盈止损参数
+            _sp_txt = ''
+            try:
+                from trading.regime7_stop_policy import (
+                    daily_stop_policy_text as _sp_text)
+                _sp_txt = _sp_text(trade_date, cfg, backtest=False)
+            except Exception as _e:
+                logger.debug(f'【七态·日级决策】附加止盈止损参数失败（忽略）: {_e}')
+            _sp_suffix = f' ｜ 止盈止损参数: {_sp_txt}' if _sp_txt else ''
+            logger.info(format_daily_decision_result(trade_date, day) + _sp_suffix)
             return day, cfg
         except Exception as e:
             logger.warning(f'【七态·日级决策】判定失败({e}) ⇒ 当日按不启用处理（不阻断 ✓）')
@@ -1785,15 +1819,10 @@ class StrategyRunner:
             #   ⇒ `self.config.get('enable_trailing_stop', True)` 永远回落到 True（开关失效）✗✓。
             default_config['enable_trailing_stop'] = backtest_config.get(
                 'enable_trailing_stop', True)
-            # ★【2026-11-30 修复 ✓】**移动止损一族 + 资金，同样要搬** ✗→✓
-            #   `trading/trailing_stop.py` 的 `for_live()` 是从**传入的 config**（实盘即
-            #   `self.config` ✓）读 `trailing_mode` / `trailing_adx_k_wide` /
-            #   `trailing_adx_wide_hold_bull` ✓ —— 不搬 ⇒ 永远回落默认 `fixed` ✗
-            #   ⇒ yaml 写 `adx_scaled` 也**按 fixed 跑** ✗（与上面 `_DEFAULT_CONFIG` 注释里
-            #     反复警告的"不登记就传不到实盘"是同一类断点 ✓）；
+            # ★【2026-11-30 修复 ✓】**移动止损回撤 + 资金，同样要搬** ✗→✓
+            #   （原宽档两键 `trailing_mode` / `trailing_adx_k_wide` 已随宽档规则整体删除）
             #   `initial_capital` 同理（实盘多处读它算资金 ✓）。
-            for _k in ('initial_capital', 'trailing_drawdown_pct', 'trailing_mode',
-                       'trailing_adx_k_wide'):
+            for _k in ('initial_capital', 'trailing_drawdown_pct'):
                 if backtest_config.get(_k) is not None:
                     default_config[_k] = backtest_config[_k]
             logger.info(f"从回测配置获取止盈止损: take_profit={backtest_config.get('take_profit', 15)}%, stop_loss={backtest_config.get('stop_loss', -5)}%")
@@ -1849,20 +1878,8 @@ class StrategyRunner:
         #     不登记 ⇒ yaml/DB 里写了 `enable_trailing_stop: false` 也**传不到实盘** ✗
         #     （实盘永远按 `True` 跑 ⇒ 关不掉移动止损 ✗）。
         'enable_trailing_stop': True,
-        # ★★【2026-10-12 用户要求 ✓】**移动止损「两档 + 缓冲带」3 键** ✗→✓ ★★
-        #   用户原话 ✓："**现有三档，建议简化为 2 档，中间设置缓冲带**" ✓
-        #     ＋ "**基础移动止损和放宽移动止损，分两种档**" ✓
-        #   ⚠️ **必须在此登记** ✗✓ —— 本字典是 `_get_backtest_config()` 的
-        #     "**只覆盖已有键**"白名单 ✓（见上面那段血泪注释 ✓）：
-        #     不登记 ⇒ yaml 里写了 `trailing_mode: adx_scaled` 也**传不到实盘** ✗
-        #     ⇒ 实盘**永远按 `fixed` 跑** ✗✓（最难发现的一类"以为改了其实没改"✗）；
-        #   · 默认值 ✓ 与 `trading/trailing_stop.py` 的 `DEFAULT_*` **逐字一致** ✓
-        #     （`fixed` / **1.5** / **True** ✓ ⇒ 不写 yaml 也是同一口径 ✓）。
-        #   · ★【2026-12-16 ✓】**放宽档判据与大盘七态结合**：当日七态=
-        #     「明确·多·趋势加强」⇒ 放宽档 ×`trailing_adx_k_wide` ✓
-        #     （旧 `trailing_adx_wide_hold_bull` / `trailing_adx_wide_exit_adx` 已删）。
-        'trailing_mode': 'fixed',
-        'trailing_adx_k_wide': 1.5,
+        # 注：原「宽档规则」两键（`trailing_mode` / `trailing_adx_k_wide`）已整体删除；
+        #     移动止损回撤按七态五档在 `regime7_stop_policy` 内解析（多萌芽/多加强分开；单一真源）。
         'support_level_method': 'ma20',
         'timing_strategy': 'support',
         'temp_limit_mode': 'both'
@@ -4723,6 +4740,53 @@ class StrategyRunner:
                 take_profit_threshold = take_profit_percent / 100
             if 'stop_loss_threshold' not in locals():
                 stop_loss_threshold = stop_loss_percent / 100
+
+            # ★★【2026-12-17 用户要求】七态分组止损止盈（实盘接入；与回测同一实现
+            #   `trading/regime7_stop_policy.resolve_stop_policy`）：
+            #   · 分组依据 = 信号日 T 大盘七态（盘后数据已知；`backtest=False` +
+            #     `_inject_live_signal_day` 注入当天口径，绝不手写第 4 份注入）；
+            #   · 每档一套：止盈 + 固定止损 + 移动回撤（3 个百分比）；
+            #     移动触发阈值固定 5%；基准默认沿用既有实盘解析结果；
+            #     档键留空 ⇒ 继承多萌芽档生效值；数据异常 ⇒ 多萌芽档（现状保守）。
+            if 'take_profit_percent' in locals():
+                _sp_base_tp = float(take_profit_percent)
+                _sp_base_sl = float(stop_loss_percent)
+            else:
+                _sp_base_tp = float(take_profit_threshold) * 100
+                _sp_base_sl = float(stop_loss_threshold) * 100
+            _sp_cfg = {}
+            try:
+                _ecfg = self._load_engine_config() or {}
+                if isinstance(_ecfg, dict):
+                    _sp_cfg.update(_ecfg)
+            except Exception as _e:
+                logger.debug(f'【七态分组止损】读取引擎配置失败（忽略）: {_e}')
+            if isinstance(getattr(self, 'config', None), dict):
+                _sp_cfg.update(self.config)
+            if isinstance(config, dict):
+                _sp_cfg.update(config)
+            try:
+                _sp_cfg = self._inject_live_signal_day(_sp_cfg)
+            except Exception as _e:
+                logger.debug(f'【七态分组止损】当天口径注入失败（保持原样）: {_e}')
+            from trading.regime7_stop_policy import (
+                resolve_stop_policy as _resolve_stop_policy,
+                describe_stop_policy as _describe_stop_policy)
+            _self_cfg = getattr(self, 'config', None) or {}
+            _stop_policy = _resolve_stop_policy(
+                trade_date, _sp_cfg, backtest=False,
+                defaults={'take_profit': _sp_base_tp, 'stop_loss': _sp_base_sl,
+                          'trailing_drawdown_pct': float(_self_cfg.get(
+                              'trailing_drawdown_pct', 8) or 8)})
+            _stop_policy_note = _describe_stop_policy(_stop_policy)
+            # 组生效值（止盈小数阈值 / 固定止损 / 移动回撤 / 移动触发阈值）
+            take_profit_percent = float(_stop_policy.get('take_profit', _sp_base_tp))
+            stop_loss_percent = float(_stop_policy.get('stop_loss', _sp_base_sl))
+            take_profit_threshold = take_profit_percent / 100
+            stop_loss_threshold = stop_loss_percent / 100
+            _sp_drawdown_pct = float(_stop_policy.get('trailing_drawdown_pct', 8))
+            _sp_trigger_threshold = float(
+                _stop_policy.get('trailing_trigger_threshold', 5))
             
             # 记录当前资金和持仓情况；总资产直接采用 PTrade 反馈权威值（含 ETF），不在此重算
             positions_count = len(self.portfolio)
@@ -4779,6 +4843,7 @@ class StrategyRunner:
                 #     `_force_clear_exempt`）：当日不出该股任何卖出信号，次日状态
                 #     仍为明确·空时自然重试；
                 #   · 数据缺失/异常 ⇒ 不触发（保守不砍仓）。
+                _s7_info = None      # ★【2026-12-18】个股七态判定结果（供卖出/无卖出日志展示）
                 try:
                     from trading.stock_adx_filter import (
                         SELL_TYPE_STOCK_REGIME7_FORCE_CLEAR as _s7_type,
@@ -4790,6 +4855,7 @@ class StrategyRunner:
                         _s7_cfg = getattr(self, 'config', None) or {}
                     _s7 = _stock_s7(stock_code, signal_date=trade_date,
                                     config=_s7_cfg, include_signal_day=True)
+                    _s7_info = _s7
                     if _s7.get('error'):
                         logger.debug(f'【个股七态】{trade_date} {stock_code} '
                                      f'判定不可用（{_s7["error"]}）⇒ 不触发个股清仓')
@@ -4839,8 +4905,17 @@ class StrategyRunner:
                         self._today_sold_stocks.add(stock_code)
                         continue
                 except Exception as _e:
+                    _s7_info = {'error': f'{type(_e).__name__}: {_e}'}
                     logger.debug(f'【个股七态】{trade_date} {stock_code} '
                                  f'判定异常({_e}) ⇒ 不触发个股清仓')
+
+                # ★【2026-12-18】个股七态摘要（用于无卖出信号日志展示）
+                try:
+                    from trading.stock_adx_filter import (
+                        format_regime7_brief as _s7_brief_fn)
+                    _s7_brief = _s7_brief_fn(_s7_info)
+                except Exception as _e:
+                    _s7_brief = f'判定摘要生成失败（{_e}）'
 
                 # 更新持仓的现价（确保前端显示最新价格）
                 position['current_price'] = current_price
@@ -4850,48 +4925,14 @@ class StrategyRunner:
                 # ========== 移动止损逻辑 ==========
                 # 配置参数
                 enable_trailing_stop = self.config.get('enable_trailing_stop', True)
-                # ★【2026-11-30 修复】基础止损接配置（与回测同源），不再硬编码 -6
-                base_stop_level = self.config.get('stop_loss', -6)
-                trailing_trigger_threshold = 5  # 触发移动止损的最低收益率
-                # ★★【2026-10-09 用户要求 ✓】**回撤比例已是「前端可设的参数」** ✗→✓
-                #   · 键 ✓：`trailing_drawdown_pct`（%，**默认 8** ✓）——
-                #     前端「回测配置」页「移动止损回撤比例」✓
-                #     ⇒ 写进 `config/backtest_engine_config.yaml` 的 `backtest:` 节 ✓
-                #     ⇒ 实盘由 `_get_backtest_config()` 读出（yaml 覆盖 ✓）⇒ 本行取到 ✓；
-                #   · 设为 **6** ⇒ 更早锁定盈利 ✓；调大 ⇒ 给趋势更多空间 ✓；
-                #   ⚠️ 与回测**同一份** ✓（`backtest_engine._process_sell(config)` ✓，
-                #     经 `merge_backtest_defaults` 并入同一 yaml 键 ✓）
-                #   ⚠️【2026-11-30 更新】基础止损已接 `config['stop_loss']` ✓（不再硬编码 -6%）；
-                #     触发阈值 `5%` 仍是硬编码（本次未动）。
-                trailing_drawdown_pct = self.config.get('trailing_drawdown_pct', 8)
-
-                # ★★【2026-10-10 用户要求 ✓】**回撤比例可按大盘 ADX 分档缩放** ✗→✓ ★★
-                #   用户原话 ✓："**建议先简化，只根据 adx 分档**" ✓
-                #     （=`doc/移动止损动态化方案设计说明书.md` §5.3 ✓；`atr`/`atr_adx`
-                #       两档本次**不做** ✗ ✓）
-                #   ★ **与回测同一实现** ✓（`trading/trailing_stop.py` ✓ 单一真源 ✓）
-                #     ⇒ 不可能出现"回测按一档、实盘按另一档"✗。
-                #   ★ **实盘时点 = 信号日当天 T** ✗✓（与上面同规矩 ✓）：复用**既有唯一助手**
-                #     `_inject_live_signal_day()` ✓（**不手写第 4 份注入** ✗✓ —— 那正是
-                #     本函数 docstring 里写过的血泪 ✗）。
-                #   ⚠️ 缺省 `trailing_mode` = **`fixed`** ✓ ⇒ `_eff_drawdown_pct` **恒等于**
-                #     基值 ✓ ⇒ **本改动零行为变化** ✓✓（且 `fixed` 档**不查库** ✗）。
-                #   ⚠️ 任何异常 ⇒ **回落基值** ✓（绝不因取档失败而放大/收紧风险 ✗）。
-                _eff_drawdown_pct = trailing_drawdown_pct      # 默认 = 基值 ✓（旧行为 ✓）
-                _ts_info = None
-                _ts_describe = None
-                try:
-                    from trading.trailing_stop import describe as _ts_describe
-                    # ★【2026-10-12 评审 B3 ✓】实盘**只许用** `for_live()` ✓
-                    #   （它内部**显式**传 `backtest=False` ✓ —— 主函数已取消默认值 ✓，
-                    #    避免"谁忘了传就前视"✗）。
-                    from trading.trailing_stop import for_live as _ts_pct
-                    _ts_info = _ts_pct(trailing_drawdown_pct, trade_date,
-                                       self._inject_live_signal_day(self.config))
-                    _eff_drawdown_pct = _ts_info.get('pct', trailing_drawdown_pct)
-                except Exception as _e:
-                    logger.warning(f'移动止损 ADX 分档不可用 ⇒ 回落基值 '
-                                   f'{trailing_drawdown_pct}% ✓: {_e}')
+                # ★★【2026-12-17 用户要求】固定止损 / 移动触发阈值 / 移动回撤比例
+                #   一律取七态分组生效值（与回测同一实现 `regime7_stop_policy`）：
+                #   档键留空 ⇒ 已继承多萌芽档生效值；异常 ⇒ 已回落多萌芽档（保守）。
+                base_stop_level = stop_loss_percent
+                trailing_trigger_threshold = _sp_trigger_threshold
+                trailing_drawdown_pct = _sp_drawdown_pct
+                # 原宽档规则已整体删除 ⇒ 直接使用档位生效回撤比例（无倍数叠加）。
+                _eff_drawdown_pct = trailing_drawdown_pct
 
                 # 移动止损：直接基于持仓期K线(持久化数据库)最高价计算
                 # 先确定持仓期K线来源：优先持久化数据库(建仓日到当日)，缺数据兜底用近期数据
@@ -4958,8 +4999,9 @@ class StrategyRunner:
                 #       `fixed` ⇒ `模式=fixed ✓ ⇒ 回撤 8% ✓`（**旧文案只有"模式=fixed ✓"** ✗）；
                 #       基础 ⇒ `… ⇒ 回撤 8% ✓`；放宽 ⇒ `… ⇒ 回撤 8% → 12% ✓` ✓。
                 #   ⚠️ 本行下方 debug 另有 `(回撤{_eff_drawdown_pct}%)` ✓（两处同源 ✓）。
-                _ts_note = (_ts_describe(_ts_info)
-                            if (_ts_describe and _ts_info) else '')
+                # ★【2026-12-17】日志尾巴直接复用分档策略说明
+                #   （含档位/七态/生效参数，与回测同一文案）。
+                _ts_note = _stop_policy_note
                 logger.debug(f"  移动止损: 买入价={buy_price:.2f}, 最高价={highest_price:.2f}, 当前价={current_price:.2f}, 最高收益率={highest_price_return:.2f}%, 止损价={stop_price:.2f}(回撤{_eff_drawdown_pct}%), 数据来源={data_source} [{_ts_note}]")
                 # ========== 移动止损逻辑结束 ==========
 
@@ -5055,7 +5097,8 @@ class StrategyRunner:
                                f"成本: ¥{buy_price:.2f} | 现价: ¥{current_price:.2f} | "
                                f"收益率: {profit_rate*100:.2f}% | "
                                f"止损价: ¥{stop_price:.2f} [{stop_method}] | "
-                               f"信号类型: {signal_type} | 原因: {reason}")
+                               f"信号类型: {signal_type} | "
+                               f"分组: [{_ts_note}] | 原因: {reason}")
                     
                     signal = {
                         'id': f"sell_{stock_code}_{trade_date}",
@@ -5154,6 +5197,7 @@ class StrategyRunner:
                                        f"成本: ¥{buy_price:.2f} | 现价: ¥{current_price:.2f} | "
                                        f"收益率: {profit_rate*100:.2f}% | "
                                        f"止损价: ¥{stop_price:.2f} [{stop_method}] | "
+                                       f"个股七态(ADX): {_s7_brief} | "
                                        f"择时卖出: {timing_result.is_sell} | 止盈未触发 | 止损未触发 | 持仓过期未触发(持{hold_days}天)")
                     else:
                         logger.info(f"【无卖出信号】{trade_date} {stock_code} {stock_name} | "
@@ -5161,6 +5205,7 @@ class StrategyRunner:
                                    f"成本: ¥{buy_price:.2f} | 现价: ¥{current_price:.2f} | "
                                    f"收益率: {profit_rate*100:.2f}% | "
                                    f"止损价: ¥{stop_price:.2f} [{stop_method}] | "
+                                   f"个股七态(ADX): {_s7_brief} | "
                                    f"择时卖出: {timing_result.is_sell} | 止盈未触发 | 止损未触发")
             
             # 注意：不立即删除持仓，只生成卖出信号
@@ -5352,48 +5397,32 @@ class StrategyRunner:
                     adx_cfg = _fallback_cfg
             if adx_cfg is None:
                 adx_cfg = self._inject_live_signal_day(self._load_engine_config() or {})
-            if (day_decision and day_decision.get('enabled', True)
-                    and day_decision.get('force_clear')):
-                logger.info(f"【买入检查】{trade_date} 七态="
-                            f"{day_decision.get('state')} ⇒ 强制清仓当日禁止买入/加仓，"
-                            f"不出任何买入信号 ✓")
-                return buy_signals
 
-            # ★★【2026-12-17 用户要求 ✓】仓位上限 0 / 持仓达到或超过上限
-            #   ⇒ 买入仅处理加仓：循环前一次性过滤出持仓候选（非持仓候选不进入循环，
-            #   不再调择时策略）；强制清仓已在入口提前 return（此处兜底 skip_all）；
-            #   口径唯一来源 `trading.index_adx_filter.zero_cap_buy_mode`。
+            # ★★【2026-12-21 用户口径简化】KHunter 信号层只看当日仓位上限是否 > 0：
+            #   · 当日仓位上限 > 0 ⇒ 允许正常出买入信号（首仓/加仓同等对待，
+            #     不再按当前持仓比例拦截，避免卖出腾位/买入失败等执行日变化影响信号）；
+            #   · 当日仓位上限 <= 0（含缺失/非法/取数失败按 0）⇒ 不出任何买入信号；
+            #   · 未启用 / 七态决策不可用 ⇒ 按原逻辑放行（不阻断）。
             _buy_iter = self.buy_candidate_pool
             try:
                 from trading.index_adx_filter import (
-                    split_add_only_candidates as _split_add_only,
-                    zero_cap_buy_mode as _zero_cap_mode)
-                _buy_mode = _zero_cap_mode(
-                    day_decision, self._current_position_ratio_for_cap())
-                if _buy_mode['mode'] == 'skip_all':
-                    logger.info(
-                        f"【买入检查】{trade_date} 七态="
-                        f"{(day_decision or {}).get('state')} ⇒ 强制清仓日，"
-                        f"买入阶段整体跳过（含加仓），不出任何买入信号 ✓")
-                    return buy_signals
-                if _buy_mode['mode'] == 'add_only':
-                    _hold_codes = set((self.portfolio or {}).keys())
-                    _split = _split_add_only(self.buy_candidate_pool, _hold_codes)
-                    _buy_iter = _split['add']
-                    if _buy_mode['why'] == 'zero_cap':
-                        _why_txt = (f"当日仓位上限=0%（七态="
-                                    f"{(day_decision or {}).get('state')}）")
-                    else:
-                        _why_txt = (f"当前持仓={(_buy_mode['ratio'] or 0.0):.2%} ≥ "
-                                    f"当日上限={(_buy_mode['cap'] or 0.0):.0%}"
-                                    f"（七态={(day_decision or {}).get('state')}）")
-                    logger.info(
-                        f"【买入模式】{trade_date} {_why_txt} ⇒ 仅处理加仓："
-                        f"候选 {len(self.buy_candidate_pool)} 只，"
-                        f"持仓/加仓 {len(_buy_iter)} 只，"
-                        f"跳过非持仓 {len(_split['skip'])} 只（不逐票处理）")
+                    is_index_position_cap_enabled as _cap_on)
+                if _cap_on(adx_cfg) and day_decision is not None:
+                    _capg = self._day_buy_cap_gate(day_decision)
+                    if _capg['enabled']:
+                        if not _capg['passed']:
+                            logger.info(
+                                f"【买入检查】{trade_date} 当日仓位上限="
+                                f"{_capg['cap']:.0%}（七态={_capg['state']}）"
+                                f" ⇒ 不出任何买入信号 ✓")
+                            return buy_signals
+                        logger.info(
+                            f"【买入模式】{trade_date} 当日仓位上限="
+                            f"{_capg['cap']:.0%}（七态={_capg['state']}）> 0"
+                            f" ⇒ 允许出信号（不校验当前持仓比例；"
+                            f"候选 {len(self.buy_candidate_pool)} 只）")
             except Exception as _buy_mode_err:
-                logger.debug(f'【买入模式】判定异常，按原逻辑处理: {_buy_mode_err}')
+                logger.debug(f'【买入模式】当日仓位上限判定异常，按原逻辑处理: {_buy_mode_err}')
                 _buy_iter = self.buy_candidate_pool
 
             # ★★【2026-10-08 用户需求 ✓】遍历顺序 = **池顺序** ✓
@@ -5495,33 +5524,9 @@ class StrategyRunner:
                     #   开关 ✓：`enable_stock_adx_filter`（**默认关** ✗）+ `enable_add_open_rise_check`（默认开 ✓）
                     #   ⚠️ 与回测两处（`backtest_engine` / `regime_backtest_engine` ✓）**口径一致** ✓
                     _adx_cfg = adx_cfg
-                    # ---------- ★【2026-12-16 七态 MVP4】当日日级七态决策（每日已判一次，此处只引用）
-                    #   · 首仓：当日 `allow_buy` ∧ 当前持仓比例 < 当日仓位上限；
-                    #   · 加仓：当日 `allow_add_today`（不受仓位上限控制）；
-                    #   · 强制清仓日：买入入口已整体提前 return（不出任何买入信号）。
-                    from trading.index_adx_filter import (
-                        daily_decision_gate as _day_gate,
-                        format_index_position_cap_result as _fmt_cap,
-                        is_index_position_cap_enabled as _cap_on)
-                    if _cap_on(_adx_cfg) and day_decision is not None:
-                        _cur_ratio = self._current_position_ratio_for_cap()
-                        _is_add_now = (timing_result.trade_type == 'add')
-                        _capg = _day_gate(day_decision, _cur_ratio, is_add=_is_add_now)
-                        if not _capg['passed']:
-                            logger.info(f"【买入检查】{trade_date} {stock_code} "
-                                        f"{stock_name} {_fmt_cap(_capg)}")
-                            if not _is_add_now:
-                                logger.info(
-                                    f"【仓位上限·仅加仓】{trade_date} {stock_code} "
-                                    f"{stock_name}：本票**本次不开新仓** ✗（上限已满/当日不允许开新仓）"
-                                    f"；**加仓不受本规则限制** ✓（按当日 allow_add 判定 ✓）")
-                            continue
-                        # ★【2026-12-16 用户要求 ✓】逐票买入仍展示「当前持仓 vs 当日上限」比较
-                        #   （只引用当日已判定的七态上限，不重判状态 ✓）
-                        logger.info(
-                            f"【仓位上限】{trade_date} {stock_code} {stock_name}: "
-                            f"{_fmt_cap(_capg)}"
-                            + ("（加仓：不受仓位上限控制 ✓）" if _is_add_now else ""))
+                    # ★【2026-12-21 用户口径简化】当日仓位上限是否 > 0 已在买入入口统一判定
+                    #   （不再逐票比较当前持仓比例，首仓/加仓同等放行；当日卖出的股票仍由
+                    #   上方 `_today_sold_stocks` 过滤）。
 
                     from trading.stock_adx_filter import (add_entry_gate,
                                                           adx_entry_gate)
@@ -5893,22 +5898,11 @@ class StrategyRunner:
             }
     
     def _current_position_ratio_for_cap(self) -> float:
-        """★【2026-10-07 新增 ✓】**仓位上限专用**的当前仓位比例 ✓（与**回测同口径** ✗✓）
+        """计算实盘当前仓位比例（用于日级七态决策展示/对照）。
 
-        用户口径 ✓（2026-10-07）：
-          · **仓位超过上限 ⇒ 仅出加仓信号** ✓；**低于上限 ⇒ 正常出信号** ✓
-            （⇒ 首次建仓须过 `index_position_cap_gate` ✓；加仓**不看上限** ✓）——
-            该行为实盘早已接好 ✓（见买入分支 `timing_result.trade_type != 'add'` ✓）；
-          · 本次补的是**口径一致性** ✗→✓：实盘原先直接复用
-            `_calculate_current_position_ratio()` ✓，而它**拿不到 PTrade 权威总资产时
-            返回 `0.0`（空仓）** ✗ ⇒ 闸门会**放行开新仓** ✗✓；
-            而**回测** `backtest_engine._current_position_ratio()` 在估值失败时返回
-            **`1.0`（满仓）** ✓ ⇒ **只拦买** ✓（源码注释写明"**只会拦买，不会误放行**"✓）
-            ⇒ 两边方向相反 ✗（回测/实盘分裂 ✓）。
-
-        ⇒ 现口径 ✓：**缺权威总资产 ⇒ 返回 `1.0`（满仓 ✓）** ⇒ **只拦新仓 ✓，绝不误放行** ✗✓
-          （与回测一致 ✓；并打 ERROR 便于归因 ✓）。
-        ⚠️ 只服务**仓位上限**这一条 ✗✓；"连续温度风控"仍走原方法 ✓（不静默改别的行为 ✗）。
+        2026-12-21 简化后，买入信号层**不再**用该比例与仓位上限比较，只在买入入口检查
+        当日 `position_cap > 0` 是否允许出信号；此方法仍保留用于日级决策日志中的
+        当前持仓展示。缺 PTrade 权威总资产时沿用保守兜底 `1.0`（满仓，避免误显示为空仓）。
         """
         total_assets = getattr(self, 'current_total_asset', None)
         if not total_assets or total_assets <= 0:

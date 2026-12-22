@@ -716,7 +716,7 @@ CREATE TABLE IF NOT EXISTS backtest_trade (
     sell_type TEXT,
     -- sell_type: 卖出类型，类型TEXT，可选
     --   ★【2026-11-29 注释同步 ✓】实际落库值域（以 backtest_engine.py / strategy_runner.py 为准）：
-    --     take_profit 止盈 / stop_loss 固定止损 / trailing_stop 移动止损（含放宽档）/
+    --     take_profit 止盈 / stop_loss 固定止损 / trailing_stop 移动止损（按七态五档分组）/
     --     add_stop 加仓标的专属止损 / board_crowding 板块拥挤度卖出 /
     --     position_expire 持仓过期（旧值 hold_expired 已不再写入）/ no_new_high 三日未创新高 /
     --     strategy_sell 策略卖出 / strategy_reduce 策略减仓 / manual 手工卖出

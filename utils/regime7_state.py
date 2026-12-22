@@ -21,8 +21,13 @@
     空萌芽：常规路径 + MA20 连续两日向下（不设顶部回落特例）。
     MA20 连续两日方向：MA20(T)>MA20(T-1)>MA20(T-2) 为向上，反向为向下。
   · 状态切换：候选目标状态连续 2 个交易日一致才生效，无单日状态段。
-  · 交易权限（★2026-12-17 用户要求更新）：任一「明确·空」态（萌芽/趋势加强/趋势减弱）
-    ⇒ 立即强制清仓 + 禁止买入 + 禁止加仓；其余状态（震荡 + 明确·多三态）允许买入/加仓。
+  · ★【2026-12-17 用户要求】多头延续维持：前提**已经处于「明确·多·萌芽」**，
+    同时满足 收盘>MA20 且 ADX≤35 ⇒ 即使 ADX 下降（dir 非上升）或 DI 暂时为中性/仍报空，
+    也保持「明确·多·萌芽」，不因 ADX 回落被踢回震荡；仅用于维持，
+    **不能从震荡或空状态新增进入**；若同时满足趋势加强升级条件则仍正常升级。
+  · 交易权限（★2026-12-18 用户要求更新）：任一「明确·空」态（萌芽/趋势加强/趋势减弱）
+    ⇒ 立即强制清仓 + 禁止买入 + 禁止加仓；**买入（开新仓）与加仓均仅允许
+    「明确·多·萌芽」与「明确·多·趋势加强」**（震荡 / 多趋势减弱一律禁止买入与加仓）。
 """
 import logging
 import math
@@ -75,13 +80,15 @@ BEAR_STATES: Tuple[str, ...] = (
     STATE_BEAR_SPROUT, STATE_BEAR_STRONG, STATE_BEAR_WEAK,
 )
 
-#: 允许买入（开新仓）的状态集合（明确·空三态均不在其中）
+#: ★【2026-12-18 用户要求】允许买入（开新仓）的状态集合：只买多萌芽和多加强
+#:   （震荡 / 多趋势减弱 / 任一明确·空态均禁止开新仓）
 ALLOW_BUY_STATES: Tuple[str, ...] = (
-    STATE_RANGE, STATE_BULL_SPROUT, STATE_BULL_STRONG, STATE_BULL_WEAK,
+    STATE_BULL_SPROUT, STATE_BULL_STRONG,
 )
-#: 允许加仓的状态集合（★2026-12-17：明确·空三态一律禁止加仓）
+#: ★【2026-12-18 用户要求】允许加仓的状态集合：加仓也只允许多萌芽和多加强
+#:   （震荡 / 多趋势减弱 / 任一明确·空态均禁止加仓）
 ALLOW_ADD_STATES: Tuple[str, ...] = (
-    STATE_RANGE, STATE_BULL_SPROUT, STATE_BULL_STRONG, STATE_BULL_WEAK,
+    STATE_BULL_SPROUT, STATE_BULL_STRONG,
 )
 #: 强制清仓状态（★2026-12-17 用户要求：明确·空三态全部立即清仓）
 FORCE_CLEAR_STATES: Tuple[str, ...] = BEAR_STATES
@@ -103,6 +110,8 @@ class Regime7Params:
     bottom_ma_band: float = 0.015          # 收盘 ≤ MA20 × (1 + band)
     bottom_rebound_pct: float = 0.05       # 收盘 ≥ 20日最低收盘 × (1 + pct)
     bottom_low_max_age: int = 12           # 20日低点距今最大交易日数
+    # ★【2026-12-17 用户要求】「多头延续维持」规则：ADX≤35 且 收盘>MA20 维持多萌芽
+    bull_maintain_adx_threshold: float = 35.0
     position_caps: Tuple[Tuple[str, float], ...] = tuple(DEFAULT_POSITION_CAPS.items())
 
 
@@ -316,6 +325,19 @@ def bottom_rebound_ok(close: Any, ma20: Any, low20: Any, low_age: Any,
     return True
 
 
+def bull_maintain_ok(close: Any, ma20: Any, adx: Any,
+                     params: Optional["Regime7Params"] = None) -> bool:
+    """★【2026-12-17 用户要求】多头延续维持判定（仅用于维持多萌芽，不作进入条件）
+
+    条件：收盘 > MA20 且 ADX ≤ `bull_maintain_adx_threshold`（默认 35）。
+    """
+    p = params or DEFAULT_PARAMS
+    c, m, a = _fin(close), _fin(ma20), _fin(adx)
+    if c is None or m is None or a is None:
+        return False
+    return c > m and a <= float(p.bull_maintain_adx_threshold)
+
+
 # ------------------------------------------------------------------ 权限表
 def trade_permission(state: str,
                      params: Optional[Regime7Params] = None) -> Dict[str, Any]:
@@ -349,6 +371,7 @@ class Regime7State:
     ma20_up: bool = False            # MA20 连续两日向上（★2026-12-17）
     ma20_down: bool = False          # MA20 连续两日向下（★2026-12-17）
     bottom_rebound: bool = False     # 方式二：底部回升特例（仅多萌芽）
+    bull_maintain: bool = False      # ★2026-12-17：多头延续维持（仅多萌芽维持）
     close: Optional[float] = None
     ma20: Optional[float] = None
     high20: Optional[float] = None
@@ -401,11 +424,17 @@ def candidate_state(current: str, ctx: Mapping[str, Any],
         不可从趋势减弱直接转入（本函数趋势减弱本就不会转萌芽）。
       空萌芽：常规路径额外要求 MA20 连续两日向下；不设顶部回落特例。
 
+    ★【2026-12-17 用户要求】多头延续维持：
+      前提 `current == 明确·多·萌芽`，且 `bull_maintain`（收盘>MA20 且 ADX≤35）
+      ⇒ 保持明确·多·萌芽（即使 ADX 下降 / DI 中性或报空），不回落震荡；
+      仅用于维持，不能从震荡/空状态新增进入；若同时满足趋势加强升级条件则正常升级。
+
     Args:
         current: 当前七态键
         ctx: 含 direction(多/空/不明), adx, adx_dir(上升/下降/''),
              price_ok(按已确认方向), ma20_ok(按已确认方向),
-             ma20_up / ma20_down（MA 连续两日方向）, bottom_rebound（方式二）
+             ma20_up / ma20_down（MA 连续两日方向）, bottom_rebound（方式二）,
+             bull_maintain（多头延续维持：收盘>MA20 且 ADX≤35）
         params: 判定参数
     """
     p = params or DEFAULT_PARAMS
@@ -425,8 +454,17 @@ def candidate_state(current: str, ctx: Mapping[str, Any],
     ma20_up = bool(ctx.get('ma20_up'))
     ma20_down = bool(ctx.get('ma20_down'))
     bottom = bool(ctx.get('bottom_rebound'))
+    maintain = bool(ctx.get('bull_maintain'))
     # 加强条件（ADX>30 + dir 上升 + 价格确认 + 收盘在 MA20 同侧）
     strong_ok = adx_gt and dir_up and price_ok and ma20_ok
+    # ⓪ 多头延续维持（仅维持）：前提已是明确·多·萌芽，收盘>MA20 且 ADX≤35
+    #   ⇒ 即使 ADX 下降 / DI 中性或报空也保持萌芽，不因 ADX 回落被踢回震荡；
+    #   仅用于维持（cur 必须已是多萌芽，震荡/空状态无法借此进入）；
+    #   若仍满足趋势加强升级条件（方向多 + strong_ok）则正常升级不拦截。
+    if cur == STATE_BULL_SPROUT and maintain:
+        if direction == DIR_BULL and strong_ok:
+            return STATE_BULL_STRONG
+        return STATE_BULL_SPROUT
     # 常规萌芽（方式一）：多需 MA20 连续两日向上；空需 MA20 连续两日向下
     bull_regular = (direction == DIR_BULL) and dir_up and adx_le and ma20_up
     bear_regular = (direction == DIR_BEAR) and dir_up and adx_le and ma20_down
@@ -552,6 +590,8 @@ def step(run: Optional[Regime7RunState], bar: Any,
     ma20, ma20_up, ma20_down = ma20_direction(closes, ma_n)
     # 方式二：底部回升特例（MA20/20日低点/低点年龄/ADX 均满足）
     bottom_rebound = bottom_rebound_ok(close, ma20, low20, low_age, adx, p)
+    # ★【2026-12-17 用户要求】多头延续维持（收盘>MA20 且 ADX≤35；仅维持多萌芽）
+    bull_maintain = bull_maintain_ok(close, ma20, adx, p)
 
     # ② ADX 方向（复用既有两日同向状态机）
     adx_state = adx_step(rs.adx_state, adx)
@@ -572,7 +612,8 @@ def step(run: Optional[Regime7RunState], bar: Any,
     ctx = {'direction': direction, 'adx': adx, 'adx_dir': adx_dir,
            'price_ok': price_ok, 'ma20_ok': ma20_ok,
            'ma20_up': ma20_up, 'ma20_down': ma20_down,
-           'bottom_rebound': bottom_rebound}
+           'bottom_rebound': bottom_rebound,
+           'bull_maintain': bull_maintain}
     if data_ok:
         cand = candidate_state(current, ctx, p)
     else:
@@ -613,7 +654,8 @@ def step(run: Optional[Regime7RunState], bar: Any,
             f'DI差={di_diff if di_diff is not None else "缺"}',
             f'价格确认={"是" if price_ok else "否"}',
             f'MA20={"是" if ma20_ok else "否"}(方向{_ma_dir_txt})',
-            f'底部回升={"是" if bottom_rebound else "否"}']
+            f'底部回升={"是" if bottom_rebound else "否"}',
+            f'多头延续维持={"是" if bull_maintain else "否"}']
     if not di_ok:
         bits.append('缺DI数据⇒保守不切换/禁买')
     if not data_ok:
@@ -632,6 +674,7 @@ def step(run: Optional[Regime7RunState], bar: Any,
         price_ok=bool(price_ok), ma20_ok=bool(ma20_ok),
         ma20_up=bool(ma20_up), ma20_down=bool(ma20_down),
         bottom_rebound=bool(bottom_rebound),
+        bull_maintain=bool(bull_maintain),
         close=close, ma20=ma20, high20=high20, low20=low20,
         position_cap=perm['position_cap'], allow_buy=allow_buy,
         allow_add=allow_add, force_clear=perm['force_clear'],

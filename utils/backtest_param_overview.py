@@ -204,8 +204,8 @@ def _rows_stock_adx(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
         _row('enable_stock_adx_filter', '个股 ADX 闸门（七态）',
              _safe(S.is_adx_filter_enabled, cfg),
              _source('enable_stock_adx_filter', cfg, ec, pres),
-             '首仓=允许买状态且排除震荡（明确·多·萌芽|趋势加强|趋势减弱）；'
-             '加仓=仅明确·多三态且排除震荡（任一明确·空态禁止；不受仓位上限控制）', FMT_BOOL),
+             '首仓=只买多萌芽和多加强（明确·多·萌芽/明确·多·趋势加强）；'
+             '加仓=同样仅明确·多·萌芽/明确·多·趋势加强（不受仓位上限控制）', FMT_BOOL),
         _row('adx_dir_mode', '方向口径（兼容保留）', dm,
              _source('adx_dir_mode', cfg, ec, pres),
              '七态判定固定复用两日同向口径（two_day）'),
@@ -303,14 +303,16 @@ def _rows_run(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
              '**加仓也占额度** ✗✓（一只票一天仍最多买一次 ✓）', FMT_NUM),
         _row('hold_period', '最大持有天数', cfg.get('hold_period'),
              _source('hold_period', cfg, ec, pres), '', FMT_NUM),
-        _row('stop_loss', '止损（%）', cfg.get('stop_loss'),
-             _source('stop_loss', cfg, ec, pres), '', FMT_NUM),
-        _row('take_profit', '止盈（%）', cfg.get('take_profit'),
-             _source('take_profit', cfg, ec, pres), '', FMT_NUM),
-        _row('trailing_drawdown_pct', '移动止损回撤比例（%）',
+        _row('stop_loss', '多萌芽档 · 止损（%）', cfg.get('stop_loss'),
+             _source('stop_loss', cfg, ec, pres), '★ 多萌芽档（默认档）',
+             FMT_NUM),
+        _row('take_profit', '多萌芽档 · 止盈（%）', cfg.get('take_profit'),
+             _source('take_profit', cfg, ec, pres), '★ 多萌芽档（默认档）',
+             FMT_NUM),
+        _row('trailing_drawdown_pct', '多萌芽档 · 移动止损回撤比例（%）',
              eff('trailing_drawdown_pct', cfg, ec, None),
              _source('trailing_drawdown_pct', cfg, ec, pres),
-             '移动止损位 = 持仓期最高价 ×(1−本比例) ✓', FMT_NUM),
+             '移动止损位 = 持仓期最高价 ×(1−本比例) ✓（默认档=多萌芽）', FMT_NUM),
         _row('enable_limit_up_check', '涨停基因过滤（规则4）',
              eff('enable_limit_up_check', cfg, ec, True),
              _source('enable_limit_up_check', cfg, ec, pres),
@@ -330,10 +332,16 @@ def _rows_run(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
 
 
 def _rows_add_stop(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
-    """加仓标的止损 ✓"""
+    """加仓标的止损 + 七态五档分组止损止盈总览"""
     A = _mod('add_stop_rule')
     r = _safe(A.resolve_add_stop_config, cfg) or {}
     src = lambda k: _source(k, cfg, ec, pres)     # noqa: E731
+    try:
+        from trading.regime7_stop_policy import load_stop_config as _load_sp
+        _jc = _load_sp() or {}
+    except Exception:
+        _jc = {}
+    _jsrc = 'JSON 配置'
     return [
         _row('enable_add_stop', '加仓标的止损开关', r.get('enabled'),
              src('enable_add_stop'),
@@ -346,20 +354,47 @@ def _rows_add_stop(cfg: Dict, ec: Dict, pres: Dict) -> List[Dict]:
         _row('add_stop_drawdown_pct', '↳ 自高点回落超过（%）',
             r.get('drawdown_pct'), src('add_stop_drawdown_pct'),
             '0 / 负 ⇒ **关闭本分支** ✓', FMT_NUM),
-        # ★★【2026-10-13 补齐 ✓】移动止损「两档」3 键**必须自证** ✗→✓ ★★
-        #   为何必须补 ✗✓（本模块自己的硬纪律 ✓，见文件头 ✓）：它们是**管辖键** ✓
-        #   （前端**存得下** ✓）⇒ 不写 ⇒ 会被**自动补录**进
-        #   "其他管辖参数（待补中文名 ✗）"✗ ⇒ 组数 5 → 6 ⇒
-        #   用户又"看不到新增参数"✗✓（`TestStructure` / `TestNeverRaises` 当场红 ✓ —— 实测 ✓）。
-        _row('trailing_mode', '移动止损档位模式', ec.get('trailing_mode'),
-             src('trailing_mode'),
-             '★ `fixed`（默认 ✓）= **单档**（基础 8% ✓）；`adx_scaled` = **两档**'
-             '（基础 / 放宽 ✓）；⚠️ `fixed` ⇒ 下面「↳」键**不生效** ✗✓'),
-        _row('trailing_adx_k_wide', '↳ 放宽档倍数（×）', ec.get('trailing_adx_k_wide'),
-             src('trailing_adx_k_wide'),
-             '★ 只在 `trailing_mode=adx_scaled` 且当日大盘七态=「明确·多·趋势加强」时生效 ✓'
-             '（默认 1.5 ⇒ 8% × 1.5 = 12% ✓）',
-             FMT_NUM),
+        # ★★【2026-12-18 用户要求 ✓】七态五档分组止损止盈（多萌芽与多加强分开）总览
+        #   · 多萌芽档三键（take_profit/stop_loss/trailing_drawdown_pct）已在上方列出；
+        #   · 另外四档 12 键存于 JSON 文件（不改数据库 / 不写 yaml）⇒ 从 JSON 读取。
+        _row('regime7_stop_bull_strong_take_profit', '多加强档 · 止盈（%）',
+             _jc.get('regime7_stop_bull_strong_take_profit'), _jsrc,
+             '★ 留空 ⇒ 继承多萌芽档', FMT_NUM),
+        _row('regime7_stop_bull_strong_stop_loss', '多加强档 · 固定止损（%）',
+             _jc.get('regime7_stop_bull_strong_stop_loss'), _jsrc,
+             '★ 负数；留空 ⇒ 继承多萌芽档', FMT_NUM),
+        _row('regime7_stop_bull_strong_trailing_drawdown_pct',
+             '多加强档 · 移动止损回撤（%）',
+             _jc.get('regime7_stop_bull_strong_trailing_drawdown_pct'), _jsrc,
+             '★ 留空 ⇒ 继承多萌芽档（移动触发固定 5%）', FMT_NUM),
+        _row('regime7_stop_range_take_profit', '震荡档 · 止盈（%）',
+             _jc.get('regime7_stop_range_take_profit'), _jsrc,
+             '★ 留空 ⇒ 继承多萌芽档', FMT_NUM),
+        _row('regime7_stop_range_stop_loss', '震荡档 · 固定止损（%）',
+             _jc.get('regime7_stop_range_stop_loss'), _jsrc,
+             '★ 负数；留空 ⇒ 继承多萌芽档', FMT_NUM),
+        _row('regime7_stop_range_trailing_drawdown_pct', '震荡档 · 移动止损回撤（%）',
+             _jc.get('regime7_stop_range_trailing_drawdown_pct'), _jsrc,
+             '★ 留空 ⇒ 继承多萌芽档（移动触发固定 5%）', FMT_NUM),
+        _row('regime7_stop_bear_take_profit', '明确·空档 · 止盈（%）',
+             _jc.get('regime7_stop_bear_take_profit'), _jsrc,
+             '★ 留空 ⇒ 继承多萌芽档', FMT_NUM),
+        _row('regime7_stop_bear_stop_loss', '明确·空档 · 固定止损（%）',
+             _jc.get('regime7_stop_bear_stop_loss'), _jsrc,
+             '★ 负数；留空 ⇒ 继承多萌芽档', FMT_NUM),
+        _row('regime7_stop_bear_trailing_drawdown_pct', '明确·空档 · 移动止损回撤（%）',
+             _jc.get('regime7_stop_bear_trailing_drawdown_pct'), _jsrc,
+             '★ 留空 ⇒ 继承多萌芽档（移动触发固定 5%）', FMT_NUM),
+        _row('regime7_stop_bull_weak_take_profit', '多减弱档 · 止盈（%）',
+             _jc.get('regime7_stop_bull_weak_take_profit'), _jsrc,
+             '★ 留空 ⇒ 继承多萌芽档', FMT_NUM),
+        _row('regime7_stop_bull_weak_stop_loss', '多减弱档 · 固定止损（%）',
+             _jc.get('regime7_stop_bull_weak_stop_loss'), _jsrc,
+             '★ 负数；留空 ⇒ 继承多萌芽档', FMT_NUM),
+        _row('regime7_stop_bull_weak_trailing_drawdown_pct',
+             '多减弱档 · 移动止损回撤（%）',
+             _jc.get('regime7_stop_bull_weak_trailing_drawdown_pct'), _jsrc,
+             '★ 留空 ⇒ 继承多萌芽档（移动触发固定 5%）', FMT_NUM),
     ]
 
 

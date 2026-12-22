@@ -409,18 +409,13 @@ class BacktestEngine:
             ]) + ' —— 来源 ✓：配置=请求/DB/yaml 显式 ✓；模式预设=由 `backtest_mode` 推导 ✓',
             # ★★【2026-10-13 用户要求 ✓】**新键必须进快照** ✗→✓ ★★
             #   用户原话 ✓："**回测历史中没有记录新加的参数快照**" ✓
-            #   ⚠️ 根因 ✓：快照的键是**逐条手写**的 ✗ ⇒ 新增配置键（如
-            #     `trailing_adx_wide_hold_bull` ✓）**不会自动出现** ✗
-            #     ⇒ 历史详情页/导出/SQL 都查不到"那一次到底按哪套跑的" ✗✓。
-            #   ⇒ 移动止损一族（`trading/trailing_stop.py` ✓）**整组登记** ✓，
-            #     并**用 `_kv` 打出"生效值 + 来源"** ✓（与全表同一口径 ✓）。
+            #   ⇒ 移动止损相关参数（`enable_trailing_stop` / 基准回撤 / 固定触发阈值）
+            #     在此登记并用 `_kv` 打出生效值；五档分组参数见 `regime7_stop_policy`。
             pfx + ' 移动止损: ' + ' | '.join([
                 _kv('enable_trailing_stop', True),
                 _kv('trailing_drawdown_pct', 8),
-                _kv('trailing_mode', 'fixed'),
-                _kv('trailing_adx_k_wide', 1.5),
-                '放宽判据=大盘七态「明确·多·趋势加强」',
-                '触发阈值=5%（**硬编码** ✓）',
+                '触发阈值=5%（固定不可配）',
+                '五档分组参数（多萌芽/多加强/震荡/明确·空/多减弱）= 止盈 + 固定止损 + 移动回撤',
             ]),
         ]
         if extra:
@@ -454,7 +449,7 @@ class BacktestEngine:
                 'enabled': is_adx_filter_enabled(config),
                 'mode': 'regime7',
                 'use_signal_day': resolve_use_signal_day(config),
-                'rules': '首仓=允许买状态且排除震荡；加仓=仅震荡/明确·多三态且排除震荡；明确·空三态=强制清仓',
+                'rules': '首仓/加仓=仅明确·多·萌芽/明确·多·趋势加强；明确·空三态=强制清仓',
                 'adx_threshold': _r7['adx_threshold'],
                 'di_deadband': _r7['di_deadband'],
                 'di_confirm_days': _r7['di_confirm_days'],
@@ -494,13 +489,11 @@ class BacktestEngine:
         #   口径 ✓：**取"生效值"** ✓（`_eff` = 配置 > yaml > 预设 > 默认 ✓，与全表一致 ✓）；
         #     倍数 / 保持口径走**模块解析器** ✓（它们自带宽容与回落 ✓，与判定**同一真值** ✓）。
         try:
-            from trading.trailing_stop import WIDE_REGIME7_STATE, resolve_k_wide
+            from trading.regime7_stop_policy import TRAILING_TRIGGER_THRESHOLD
             snap['trailing'] = {
                 'enabled': _eff('enable_trailing_stop', config, ec, True),
-                'mode': _eff('trailing_mode', config, ec, 'fixed'),
                 'drawdown_pct': _eff('trailing_drawdown_pct', config, ec, 8),
-                'k_wide': resolve_k_wide(config),
-                'wide_state': WIDE_REGIME7_STATE}
+                'trigger_threshold': TRAILING_TRIGGER_THRESHOLD}
         except Exception:
             pass                                       # 取不到就不放 ✗（绝不抛 ✓）
         if extra:
@@ -588,14 +581,14 @@ class BacktestEngine:
         # ★★【2026-10-12 评审 B1（第二道防线 ✓）】**每次回测开始清一次档位缓存** ✗→✓
         #   为什么还要清 ✗✓（键里已含配置指纹 ✓ 了）：批量队列是**同进程线程** ✓ ⇒
         #     上一任务的档位缓存会**留在内存里** ✗ ⇒ 清一次**更省内存**、也更难串 ✓；
-        #   ⚠️ **只清本模块的档位缓存** ✗✓（`trading.trailing_stop.clear_cache()` ✓），
+        #   ⚠️ **只清本模块的档位缓存** ✗✓（`trading.regime7_stop_policy.clear_cache()` ✓），
         #     **不动** `index_adx_filter` 的序列缓存 ✓ —— 那层是**数据级**缓存 ✓，
         #     跨任务复用是**对的** ✓（复用它才不至于每个任务都重放指数状态 ✓）。
         try:
-            from trading.trailing_stop import clear_cache as _clear_tier_cache
-            _clear_tier_cache()
+            from trading.regime7_stop_policy import clear_cache as _clear_sp_cache
+            _clear_sp_cache()
         except Exception as _e:
-            logger.debug(f'清档位缓存失败（不影响回测 ✓）: {_e}')
+            logger.debug(f'清止损分档缓存失败（不影响回测 ✓）: {_e}')
 
         # ★【2026-09-27】启动参数快照 ✓（用户要求 ✓：A/B 时能一眼核对开关 ✓）
         #   ⚠️【2026-09-28】大盘降温机制**已整体移除** ✗✓ ⇒ 不再有该项 ✓
@@ -800,7 +793,18 @@ class BacktestEngine:
                     self._current_position_ratio(
                         current_date, positions, current_capital),
                     _gate_cfg)
-                logger.info(format_daily_decision_result(current_date, _day_dec))
+                # ★【2026-12-17 用户要求】日级仓位上限日志同步显示当日档位止盈止损参数
+                #   （回测 backtest=True ⇒ 内部钉 T-1 七态；与 `_process_sell` 同一真源）
+                _sp_txt = ''
+                try:
+                    from trading.regime7_stop_policy import (
+                        daily_stop_policy_text as _sp_text)
+                    _sp_txt = _sp_text(current_date, config, backtest=True)
+                except Exception as _e:
+                    logger.debug(f'【七态·日级决策】附加止盈止损参数失败（忽略）: {_e}')
+                _sp_suffix = f' ｜ 止盈止损参数: {_sp_txt}' if _sp_txt else ''
+                logger.info(format_daily_decision_result(current_date, _day_dec)
+                            + _sp_suffix)
                 _force_clear_today = bool(is_index_position_cap_enabled(_gate_cfg)
                                           and _day_dec.get('enabled', True)
                                           and _day_dec.get('force_clear'))
@@ -4260,26 +4264,34 @@ class BacktestEngine:
         remaining_positions = []
         sell_records = []
         
-        # 获取卖出条件参数
-        take_profit = config.get('take_profit', 21)  # 止盈21%
-        stop_loss = config.get('stop_loss', -6)  # 止损 %（负数；前端「止损比例（%）」填 6 ⇒ 存 -6）
+        # ★★【2026-12-17 用户要求】七态分组止损止盈（唯一实现
+        #   `trading/regime7_stop_policy.resolve_stop_policy`）：
+        #   · 信号日大盘七态 ⇒ 分组：基准(多·萌芽/多·加强) / 震荡 / 明确·空 / 多减弱；
+        #   · 每组一套：止盈 + 固定止损 + 移动回撤 + 移动触发阈值（包含止盈）；
+        #   · 时点防前视：回测 `backtest=True` + 执行日 T ⇒ 内部经 `backtest_gate_config()`
+        #     钉死取 T-1 大盘七态（绝不使用 T 日信息）；
+        #   · 组键留空 ⇒ 沿用基准组生效值；异常 ⇒ 回落基准组（现状保守）。
+        from trading.regime7_stop_policy import (
+            resolve_stop_policy as _resolve_stop_policy,
+            describe_stop_policy as _describe_stop_policy)
+        _stop_policy = _resolve_stop_policy(
+            current_date, config, backtest=True,
+            defaults={'take_profit': 21, 'stop_loss': -6,
+                      'trailing_drawdown_pct': 8})
+        _stop_policy_note = _describe_stop_policy(_stop_policy)
+        take_profit = float(_stop_policy.get('take_profit', 21))   # 止盈%（档生效值）
+        stop_loss = float(_stop_policy.get('stop_loss', -6))       # 固定止损%（负数）
         hold_period = config.get('hold_period', 10)
-        
+
         # 获取移动止损配置（简化版）
         enable_trailing_stop = config.get('enable_trailing_stop', True)
-        # ★【2026-11-30 修复】基础止损改为读 config（原硬编码 -6 ⇒ 前端「止损比例」对固定止损完全无效）
+        # ★【2026-11-30 修复】基础止损改为读档生效值（原硬编码 -6 ⇒ 前端「止损比例」对固定止损完全无效）
         base_stop_level = stop_loss
-        trailing_trigger_threshold = 5  # 触发移动止损的最低收益率（最高收益≥5%才启用移动止损）
-        # ★★【2026-10-09 用户要求 ✓】**回撤比例已是「前端可设的参数」** ✗→✓
-        #   · 键 ✓：`trailing_drawdown_pct`（%，**默认 8** ✓）—— 前端「回测配置」页
-        #     「移动止损回撤比例」✓ ⇒ 写进 `config/backtest_engine_config.yaml`
-        #     的 `backtest:` 节 ✓ ⇒ 由 `run_backtest` 的
-        #     `merge_backtest_defaults(config)` **自动并入** ✓（`:534-538` ✓）
-        #     ⇒ 本行 `config.get(...)` 直接取到 ✓（**无需改本函数** ✗✓）；
-        #   ⚠️ 与实盘**同一份** ✓（`strategy_runner` 同名键 ✓）
-        #   ⚠️【2026-11-30 更新】基础止损已接 `config['stop_loss']` ✓（不再硬编码 -6%）；
-        #     触发阈值 `5%` 仍是硬编码（本次未动）。
-        trailing_drawdown_pct = config.get('trailing_drawdown_pct', 8)
+        # ★2026-12-17：移动回撤按七态分档生效；触发阈值固定 5%（不可配）
+        trailing_trigger_threshold = float(
+            _stop_policy.get('trailing_trigger_threshold', 5))
+        trailing_drawdown_pct = float(
+            _stop_policy.get('trailing_drawdown_pct', 8))
         
         # 获取亏损冷却期配置
         #   2026-09-12 新规则：任意亏损即冷却 1 个月（21 个交易日）；
@@ -4451,6 +4463,7 @@ class BacktestEngine:
             #   · 信号日口径：回测 = 执行日 T 前一根（`backtest_gate_config` 钉死 T-1，
             #     `signal_date` 传执行日 T ⇒ 库路径取 `date < T`）。
             _stock_fc_exempt = False
+            _s7_info = None          # ★【2026-12-18】个股七态判定结果（供卖出/无卖出判据日志展示）
             if not sell_type and not _fc_exempt and hold_days > 0:
                 try:
                     from trading.index_adx_filter import (
@@ -4463,6 +4476,7 @@ class BacktestEngine:
                         signal_date=current_date.strftime('%Y-%m-%d'),
                         config=_bt_cfg_s7(config),
                         include_signal_day=False)
+                    _s7_info = _s7
                     if _s7.get('error'):
                         logger.debug(f'  {stock_code} 个股七态判定不可用'
                                      f'（{_s7["error"]}）⇒ 不触发个股清仓')
@@ -4495,6 +4509,7 @@ class BacktestEngine:
                                 f"{_s7.get('state_date') or '-'} ADX={_s7_adx_txt}"
                                 f" ⇒ T 日开盘清仓")
                 except Exception as _e:
+                    _s7_info = {'error': f'{type(_e).__name__}: {_e}'}
                     logger.debug(f'  {stock_code} 个股七态清仓判定异常({_e}) ⇒ 不触发')
             
             # T+1规则：当天买入的股票不能当天卖出
@@ -4509,7 +4524,8 @@ class BacktestEngine:
                     sell_type = 'take_profit'
                     logger.info(f"  {stock_code} {stock_name} - 触发止盈: "
                                 f"收益率(T-1收盘 {signal_close:.2f}) "
-                                f"{signal_return_rate:.2f}% >= {take_profit}%")
+                                f"{signal_return_rate:.2f}% >= {take_profit}%"
+                                f" [{_stop_policy_note}]")
                 else:
                     # 计算当前止损线
                     current_stop = base_stop_level  # 固定止损 = config['stop_loss']（负百分数）
@@ -4520,23 +4536,10 @@ class BacktestEngine:
                         # - 最高收益 < 5%：使用固定止损 -6%
                         # - 最高收益 >= 5%：移动止损 = 截至前一日的最高价 × (1 - 回撤%)
                         if highest_price_return >= trailing_trigger_threshold:
-                            # ★★【2026-10-10 用户要求 ✓】**回撤比例可按大盘 ADX 分档缩放** ✗→✓ ★★
-                            #   用户原话 ✓："**建议先简化，只根据 adx 分档**" ✓
-                            #   （对应 `doc/移动止损动态化方案设计说明书.md` §5.3 ✓；
-                            #     `atr` / `atr_adx` 两档本次**不做** ✗ ✓）
-                            #   · 实现**唯一**在 `trading/trailing_stop.py` ✓（单一真源 ✓，
-                            #     实盘**三处**共用同一函数 ✓ ⇒ 不可能两处漂移 ✗）；
-                            #   · `trailing_mode` 缺省 = **`fixed`** ✓ ⇒ `_eff_pct` **恒等于**
-                            #     `trailing_drawdown_pct` ✓ ⇒ **本改动零行为变化** ✓✓
-                            #     （且 `fixed` 档**不查库** ✗ ⇒ 连开销都不变 ✓）。
-                            #   · ⚠️ **防前视** ✓：`backtest=True` ⇒ 内部自动套
-                            #     `backtest_gate_config()` ✓ ⇒ 即便这里传的是**执行日 T** ✓，
-                            #     取到的也必然是 **T−1 的档位** ✓✓（与仓位上限 / 个股闸门
-                            #     **同一根** ✓ —— 这正是说明书 §5.3 的第 2 条红线 ✓）。
-                            from trading.trailing_stop import (describe, for_backtest)
-                            _ts = for_backtest(trailing_drawdown_pct,
-                                               current_date, config)
-                            _eff_pct = _ts.get('pct', trailing_drawdown_pct)
+                            # ★★【2026-12-18 用户要求】移动回撤已按七态五档（多萌芽/多加强分开）解析：
+                            #   `trailing_drawdown_pct` = 档位生效回撤（原宽档规则已删除）；
+                            #   触发阈值固定 5%。
+                            _eff_pct = trailing_drawdown_pct
                             _ts_price = current_highest_price * (1 - _eff_pct / 100)
                             _fixed_price = buy_price * (1 + base_stop_level / 100)
                             # ★★【2026-11-30 用户口径 ✓】**固定止损与移动止损同时生效** ✗→✓
@@ -4554,13 +4557,13 @@ class BacktestEngine:
                                         f"移动线={_ts_price:.2f} / 固定线={_fixed_price:.2f} "
                                         f"⇒ 生效 {stop_price:.2f}"
                                         f"（{'移动' if is_trailing else '固定'}）"
-                                        f" [{describe(_ts)}]")
+                                        f" [{_stop_policy_note}]")
                     
                     # 检查是否触发止损（包括移动止损），用前一日收盘价判定
                     # signal_close 为 None 时跳过止损判断（无前一日数据，避免前视偏差）
                     if signal_close is not None and signal_close > 0 and signal_close <= stop_price:
                         sell_type = 'trailing_stop' if is_trailing else 'stop_loss'
-                        logger.info(f"  {stock_code} {stock_name} - 触发{'移动' if is_trailing else ''}止损: 信号价(前收) {signal_close:.2f} <= 止损价 {stop_price:.2f}")
+                        logger.info(f"  {stock_code} {stock_name} - 触发{'移动' if is_trailing else ''}止损: 信号价(前收) {signal_close:.2f} <= 止损价 {stop_price:.2f} [{_stop_policy_note}]")
                 
                 # 2.5 ★★【2026-10-09 用户要求 ✓】**加仓标的专属止损**（**叠加** ✓，不取代任何规则 ✓）★★
                 #   用户原话 ✓："增加**加仓标的止损规则**，在现有已有的止损规则基础上，
@@ -4722,6 +4725,15 @@ class BacktestEngine:
                                     f"{position_expire_return_threshold}% ✓")
                         _why.append("择时策略: " + (
                             "未给卖出信号 ✓" if self.timing_strategy else "未启用 ✓"))
+                        # ★【2026-12-18 用户要求】判据同步展示个股七态（ADX）判定
+                        #   （明确·空态会强制清仓；非空态/不可用在此如实说明）
+                        try:
+                            from trading.stock_adx_filter import (
+                                format_regime7_brief as _s7_brief_fn)
+                            _s7_brief = _s7_brief_fn(_s7_info)
+                        except Exception as _e2:
+                            _s7_brief = f'判定摘要生成失败（{_e2}）'
+                        _why.append(f"个股七态(ADX): {_s7_brief}")
                         logger.info(f"  {stock_code} {stock_name} - 无卖出信号，继续持有"
                                     f"【判据：{' ｜ '.join(_why)}】")
                     except Exception as _e:      # ★ 留痕失败 ⇒ 退回原句 ✓（绝不影响判定 ✗）

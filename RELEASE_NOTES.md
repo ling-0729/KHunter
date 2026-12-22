@@ -1,5 +1,100 @@
 # KHunter 股票分析系统 发版说明
 
+## ★ 版本 1.10.0（2026-12-22）—— 市场趋势七态体系 / 七态权限与仓位上限 / 七态五档分组止损
+
+> 本次以**市场趋势七态**替换旧的大盘 ADX 三档 / v2.2 三规则口径，大盘与个股共用同一套判定与权限表；
+> 止损 / 止盈改为按大盘七态分五档配置；全部判定沿用「信号日收盘判定、执行日开盘成交」的时点红线。
+
+| # | 变更 | 影响面 |
+|---|------|--------|
+| 1 | **新增市场趋势七态判定**（大盘与个股共用唯一实现） | `utils/regime7_state.py` ▲ |
+| 2 | **大盘仓位上限改为七态逐档**（`regime7_cap_*`，替换旧 v2.2 规则1/2/3） | `trading/index_adx_filter.py`、`config/backtest_engine_config.yaml`、`web/` |
+| 3 | **个股 ADX 闸门改七态**；个股「明确·空」立即清仓 | `trading/stock_adx_filter.py`、`trading/backtest_engine.py`、`trading/strategy_runner.py` |
+| 4 | **交易权限**：仅明确·多·萌芽 / 明确·多·趋势加强允许开新仓与加仓；明确·空三态强制清仓 | `utils/regime7_state.py`、`trading/index_adx_filter.py`、`trading/routes.py` |
+| 5 | **七态五档分组止损止盈**（多萌芽 / 多加强 / 震荡 / 明确·空 / 多减弱） | `trading/regime7_stop_policy.py` ▲、`config/regime7_stop_config.json` ▲、`trading/trailing_stop.py` ✗删除 |
+| 6 | **自适应路由改七态档位判档**；回测 / 实盘 / 前端 / 参数快照全链路同步 | `trading/regime_router.py`、`trading/regime_backtest_engine.py`、`trading/strategy_runner.py`、`trading/ptrade/khunter_auto_trade.py`、`web/` |
+
+### 一、新增：市场趋势七态判定（`utils/regime7_state.py` ▲）
+
+- **七态**：`震荡` / `明确·多·萌芽` / `明确·多·趋势加强` / `明确·多·趋势减弱` /
+  `明确·空·萌芽` / `明确·空·趋势加强` / `明确·空·趋势减弱`；
+- **判定要点**：
+  · 方向：DI 差 = +DI − −DI，≥+3 多、≤−3 空、其间不明；连续 3 日同向确认方向；方向不明连续 3 日确认 ⇒ 震荡；
+  · ADX 方向复用两日同向；价格确认（多：收盘 ≥ 20 日最高收盘×0.985；空：≤ 20 日最低收盘×1.015）且收盘与 MA20 同侧；
+  · 多萌芽：常规路径（方向多 + ADX 上升 + ADX≤30 + MA20 连续两日向上）或底部回升特例
+    （ADX≤35、收盘 ≤ MA20×1.015、自 20 日低点回升 ≥5%、低点距今 ≤12 交易日）；
+  · 空萌芽：常规路径 + MA20 连续两日向下（不设顶部回落特例）；
+  · 多头延续维持：已处于多萌芽且「收盘 > MA20 且 ADX≤35」⇒ 维持多萌芽
+    （仅用于维持，不能从震荡 / 空态借此进入；若同时满足加强条件仍正常升级）；
+  · 状态切换：默认满足即切（`regime7_state_confirm_days=1`）；
+- **共用判定参数**（大盘 / 个股同一份）：`regime7_adx_threshold`=30、`regime7_di_deadband`=3、
+  `regime7_di_confirm_days`=3、`regime7_state_confirm_days`=1、`regime7_price_lookback`=20、
+  `regime7_price_band`=0.015、`regime7_ma_period`=20。
+
+### 二、交易权限与仓位上限（2026-12-18 口径）
+
+| 状态 | 默认仓位上限 | 开新仓 | 加仓 | 强制清仓 |
+|------|-------------|--------|------|----------|
+| 震荡 | `regime7_cap_range`（0%） | 禁止 | 禁止 | — |
+| 明确·多·萌芽 | `regime7_cap_bull_sprout`（50%） | 允许 | 允许 | — |
+| 明确·多·趋势加强 | `regime7_cap_bull_strong`（100%） | 允许 | 允许 | — |
+| 明确·多·趋势减弱 | `regime7_cap_bull_weak`（50%） | 禁止 | 禁止 | — |
+| 明确·空·萌芽 / 趋势加强 / 趋势减弱 | `regime7_cap_bear_*`（0%） | 禁止 | 禁止 | **立即清仓** |
+
+- 当日总仓位上限 = 信号日大盘七态对应 `regime7_cap_*`；持仓 ≥ 上限即停开新仓；
+  **加仓不受仓位上限控制**，但同样仅明确·多·萌芽 / 明确·多·趋势加强允许；
+- 时点：回测硬钉前一交易日（T-1），实盘用信号日（T）盘后数据；回测 / 实盘共用同一实现；
+- 旧 v2.2 规则1/2/3（`index_cap_rule*` / `index_cap_v22_*`）不再参与仓位上限判定（兼容函数保留，不生效）。
+
+### 三、个股七态闸门与强制清仓
+
+- **个股 ADX 闸门**改为七态判定：与大盘共用 `regime7_*` 判定参数与同一张权限表；
+  原 `adx_entry_mode` / `adx_entry_range` / `adx_entry_bands` / `adx_entry_require_above_ma` /
+  `adx_add_require_above_ma` / `adx_entry_ma_period` 等旧参数已废弃移除；
+- 个股「震荡」一律排除（`STOCK_EXCLUDED_STATES`）；其余状态按权限表（仅多萌芽 / 多加强放行首仓与加仓）；
+- **任一「明确·空」态**（大盘或个股）⇒ 立即强制清仓（`force_clear`）：停牌 / 开盘跌停豁免、当日买入（T+1）不触发，
+  状态持续则次日重试；大盘清仓与个股清仓均先于止盈 / 止损 / 移动止损判定；
+- 个股七态取数与大盘同源（K 线即时回放），共用 T-1 / T 时点口径。
+
+### 四、七态五档分组止损止盈（`trading/regime7_stop_policy.py` ▲）
+
+- **五档**：多萌芽档（明确·多·萌芽，**默认基准**，沿用既有 `take_profit` / `stop_loss` / `trailing_drawdown_pct` 3 键）、
+  多加强档（`regime7_stop_bull_strong_*`）、震荡档（`regime7_stop_range_*`）、
+  明确·空档（`regime7_stop_bear_*`，三态合一）、多减弱档（`regime7_stop_bull_weak_*`）；
+- 每档 3 项：止盈（%）、固定止损（%、正数保存时归一为负值）、移动止损回撤（%）；
+- 非默认四档共 12 键存 `config/regime7_stop_config.json`（不改数据库、不写 yaml）；
+  档位键留空 / 非法 ⇒ 继承多萌芽档生效值；七态取数异常 ⇒ 回落多萌芽档（保守）；
+- 移动止损触发阈值固定 **5%**（不可配）；`enable_trailing_stop` 仍为总开关；
+  固定止损与移动止损同时生效，任一触发即卖，取更紧（更高）的一条；
+- 时点：回测 `backtest=True` 传执行日 T ⇒ 内部经 `backtest_gate_config()` 钉死 T-1；
+  实盘 `backtest=False` 传信号日 T（已注入当天口径）；
+- **删除**：`trading/trailing_stop.py` 及旧宽档规则相关键（`trailing_mode`、`trailing_adx_k_wide`、
+  `trailing_adx_wide_hold_bull`、`trailing_trigger_threshold`）；
+- 回测引擎 `_process_sell` 与实盘 `StrategyRunner` 同走 `resolve_stop_policy()` 唯一入口；
+  日级决策日志附加当日档位生效参数。
+
+### 五、自适应路由 / 实盘 / 前端 / 接口
+
+- `trading/regime_router.py`：分档判据改为七态（复用 `index_position_cap()['state']`，无状态、不再需要预热），
+  `regime_router.yaml` 键与 `DEFAULT_RULES` 同键（七态中文状态名）；
+- `trading/regime_backtest_engine.py`：日级决策日志同步七态与止盈止损参数；
+- `trading/strategy_runner.py` / `trading/ptrade/khunter_auto_trade.py`：实盘日级权限（开新仓 / 加仓 / 强制清仓）
+  与分组止损参数同步七态；信号生成按日级 `allow_buy` / `allow_add_today` 屏蔽；
+- 前端回测配置页：新增七态判定参数、7 个七态仓位上限、五档止盈止损控件（多萌芽 3 控件 + 其余四档 12 控件），
+  保存 / 回填经 `/api/trading/backtest/configs` 与 JSON 文件同步；参数快照与参数总览同步新键；
+- `data/DataSql.sql`：无新增表 / 列，仅更新 `backtest_trade.sell_type` 注释（`trailing_stop` 按七态五档分组）。
+
+### 六、兼容性影响与升级说明
+
+1. **历史回测不可直接对比**：仓位上限与个股买入闸门由旧规则切换为七态，口径变化大；如需对比请用新版本重跑基线；
+2. **旧配置键**：`config/backtest_engine_config.yaml` 中旧 `index_cap_*` / 旧个股 ADX 入场键不再生效（残留会被忽略）；
+   七态参数统一使用 `regime7_*`（默认值见上，可在 yaml 或前端覆盖）；
+3. **分档止损 JSON**：`config/regime7_stop_config.json` 为用户本地参数文件，首次保存时自动创建；
+   缺失 / 损坏时按「留空继承多萌芽档」处理，不阻断启动；升级部署时请一并保留该文件；
+4. **无需数据库迁移**（仅注释更新）；重启后生效；
+5. **删除模块**：`trading/trailing_stop.py` 已删除，如外部脚本 import 该模块需改为 `trading.regime7_stop_policy`；
+6. **已知注意**：`regime7_stop_config.json` 中数值为本地配置，不使用真实资金前请在前端复核各档止盈 / 止损 / 回撤。
+
 ## ★ 版本 1.9.0（2026-12-11）—— 实盘反馈文件口径 / 规则3 收口 / 跨年冷却 / 止损可配
 
 > 本次聚焦**实盘可运行性**：修好两处会让"账户读不到 / 卖不出去"的真实故障，

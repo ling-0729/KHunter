@@ -177,7 +177,7 @@ class RouteDecision:
     phase: str = ''                  # 萌芽/趋势加强/趋势减弱
     position_cap: float = 0.0        # 当日仓位上限（0~1）
     allow_buy: bool = False          # 七态允许开新仓
-    allow_add: bool = False           # 七态允许加仓（★2026-12-17：仅震荡/明确·多三态）
+    allow_add: bool = False           # 七态允许加仓（★2026-12-18：仅明确·多·萌芽/明确·多·趋势加强）
     force_clear: bool = False        # 强制清仓（★2026-12-17：任一明确·空态）
     state_date: str = ''             # 判定所用交易日（T-1 / T）
     di_diff: Optional[float] = None  # DI差
