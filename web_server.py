@@ -844,8 +844,11 @@ def get_stock_detail(code):
                 'J': round(kdj_row['J'], 2) if pd.notna(kdj_row['J']) else None
             })
         
-        return jsonify({'success': True, 'code': code, 'data': data,
-                        'td9_meta': td9_meta})
+        stock_name = db_manager.get_stock_name(code)
+
+        return jsonify({'success': True, 'code': code, 'stock_name': stock_name, 
+                        'data': data, 'td9_meta': td9_meta})
+    
     except Exception as e:
         logger.error(f"获取股票详情失败: {e}")
         return jsonify({'success': False, 'error': str(e)})
@@ -967,6 +970,7 @@ def run_selection():
         strategies_to_run = None
         logic = 'or'
         end_date = None
+        board_filters = []
 
         # 解析请求参数
         if request.method == 'POST':
@@ -975,6 +979,11 @@ def run_selection():
                 strategies_to_run = data.get('strategies')
                 logic = data.get('logic', 'or')
                 end_date = data.get('end_date')
+                board_filters = data.get('board_filters') or []
+                if not isinstance(board_filters, list):
+                    board_filters = []
+                allowed_boards = {'sh_main', 'sh_kcb', 'sz_main', 'sz_cyb', 'bj'}
+                board_filters = [board for board in board_filters if board in allowed_boards]
                 b1_match = data.get('b1_match', False)  # 是否启用B1完美图形匹配
                 min_similarity = data.get('min_similarity', 60.0)  # 最小相似度阈值
                 lookback_days = data.get('lookback_days', 25)  # 回看天数
@@ -985,7 +994,9 @@ def run_selection():
                     end_date = today
                     func_logger.warning(f"⚠️ end_date为空，使用当前日期: {end_date}")
 
-                func_logger.warning(f"⚠️ 请求参数 - 策略: {strategies_to_run}, 逻辑: {logic}, 结束日期: {end_date}, B1匹配: {b1_match}")
+                func_logger.warning(
+                    f"⚠️ 请求参数 - 策略: {strategies_to_run}, 逻辑: {logic}, "
+                    f"结束日期: {end_date}, 板块过滤: {board_filters or '全部'}, B1匹配: {b1_match}")
             except Exception as e:
                 func_logger.error(f"解析请求参数失败: {str(e)}")
                 return jsonify({'success': False, 'error': f'请求参数解析失败: {str(e)}'})
@@ -1046,8 +1057,32 @@ def run_selection():
             # 第1步：一次SQL查出end_date当天有K线的股票（退市/停牌自动排除）
             step1_start = dt.now()
             active_codes = db_manager.get_active_stock_codes(end_date)
+            unfiltered_active_count = len(active_codes)
+            if board_filters:
+                def classify_stock_board(stock_code):
+                    code = str(stock_code).split('.')[0].strip()
+                    if code.startswith('688') or code.startswith('689'):
+                        return 'sh_kcb'
+                    if code.startswith(('600', '601', '603', '605')):
+                        return 'sh_main'
+                    if code.startswith(('300', '301')):
+                        return 'sz_cyb'
+                    if code.startswith(('000', '001', '002', '003', '005', '006', '008')):
+                        return 'sz_main'
+                    if code.startswith(('4', '83', '87', '88', '920')):
+                        return 'bj'
+                    return None
+
+                before_board_filter = len(active_codes)
+                active_codes = {
+                    code for code in active_codes
+                    if classify_stock_board(code) in board_filters
+                }
+                func_logger.info(
+                    f"[板块过滤] 已选择板块 {board_filters}: "
+                    f"{before_board_filter} -> {len(active_codes)} 只")
             step1_time = (dt.now() - step1_start).total_seconds()
-            no_kline_count = len(stock_codes) - len(active_codes)
+            no_kline_count = len(stock_codes) - unfiltered_active_count
             func_logger.info(
                 f"[第1步] 选股日{end_date}有效股票: {len(active_codes)} 只, "
                 f"无K线(退市/停牌): {no_kline_count} 只, 耗时 {step1_time:.1f}秒")

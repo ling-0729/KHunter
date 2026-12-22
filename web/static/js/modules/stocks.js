@@ -331,7 +331,7 @@ export async function viewStockDetail(code) {
         const result = await response.json();
         
         if (result.success) {
-            showStockModal(code, result.data);
+            showStockModal(code, result.stock_name, result.data);
         } else {
             alert('加载股票详情失败: ' + result.error);
         }
@@ -343,12 +343,13 @@ export async function viewStockDetail(code) {
 /**
  * 显示股票详情弹窗
  * @param {string} code - 股票代码
+ * @param {string} name - 股票名称
  * @param {Object} data - 股票数据
  */
-export function showStockModal(code, data) {
+export function showStockModal(code, name, data) {
     currentStockCode = code;
     const modal = document.getElementById('stock-modal');
-    document.getElementById('stock-detail-modal-title').textContent = `股票详情: ${code}`;
+    document.getElementById('stock-detail-modal-title').textContent = `股票详情: ${name} (${code})`;
     
     // 检查收藏状态并更新按钮
     updateFavoriteButton(code);
